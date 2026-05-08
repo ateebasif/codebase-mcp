@@ -1,0 +1,29 @@
+{
+  "name": "codebase-mcp",
+  "version": "1.0.0",
+  "description": "Local RAG MCP server for querying codebases in natural language",
+  "type": "module",
+  "scripts": {
+    "dev": "bun --hot src/index.ts",
+    "start": "bun src/index.ts",
+    "build": "bun build src/index.ts --outdir dist --target bun",
+    "typecheck": "tsc --noEmit",
+    "db:up": "docker compose up -d codebase-db",
+    "db:down": "docker compose down",
+    "db:logs": "docker compose logs -f codebase-db",
+    "db:wipe": "bun src/scripts/wipe-db.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "chokidar": "^3.6.0",
+    "ignore": "^5.3.2",
+    "postgres": "^3.4.4",
+    "tiktoken": "^1.0.22",
+    "ts-morph": "^25.0.1",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.9.2"
+  }
+}

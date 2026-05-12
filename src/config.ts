@@ -30,41 +30,37 @@ export const config = {
   watchEnabled: process.env.WATCH_ENABLED !== "false",
   watchDebounceMs: Number(process.env.WATCH_DEBOUNCE_MS ?? 2_000),
   port: Number(process.env.PORT ?? 3333),
-  // ignorePatterns: [
-  //   "node_modules",
-  //   ".git",
-  //   "dist",
-  //   "build",
-  //   ".next",
-  //   ".nuxt",
-  //   "coverage",
-  //   ".turbo",
-  //   "*.lock",
-  //   "*.log",
-  //   "*.min.js",
-  //   "*.map",
-  //   ".env",
-  //   ".env.*",
-  // ],
 
   ignorePatterns: [
-    // existing...
-    "node_modules",
+    // Version control
     ".git",
+
+    // JS/TS — dependencies & output
+    "node_modules",
     "dist",
     "build",
+    "out",
     ".next",
     ".nuxt",
-    "coverage",
+    ".svelte-kit",
+    ".vite",
+    ".parcel-cache",
+    ".cache",
     ".turbo",
-    "*.lock",
-    "*.log",
+    "storybook-static",
+    ".tsbuildinfo",
+    "*.tsbuildinfo",
+    "*.d.ts.map",
     "*.min.js",
     "*.map",
+
+    // Lock files & logs
+    "*.lock",
+    "*.log",
+
+    // Environment
     ".env",
     ".env.*",
-    ".node",
-    ".wasm",
 
     // Binary & compiled
     "*.exe",
@@ -77,6 +73,8 @@ export const config = {
     "*.a",
     "*.lib",
     "*.pyc",
+    "*.node",
+    "*.wasm",
     "__pycache__",
 
     // Media & assets
@@ -109,27 +107,49 @@ export const config = {
     "*.db",
     "*.sql",
 
-    // Framework/tooling output
-    ".cache",
-    ".parcel-cache",
-    ".vite",
-    ".svelte-kit",
-    "out",
-    "storybook-static",
-    ".expo",
-    ".vercel",
+    // Coverage & test output
+    "coverage",
 
-    // Firebase
+    // Framework/tooling output
+    "next-env.d.ts",
+
+    // Deployment & hosting
+    ".vercel",
+    ".expo",
+    ".expo-shared",
     ".firebase",
     "firebase-debug.log",
     "firestore-debug.log",
     "ui-debug.log",
-    // Compiled Cloud Functions output (index TS source instead)
     "**/functions/lib",
 
+    // React Native / Expo
+    "android",
+    "ios",
+    "*.jsbundle",
+    "*.hbc",
+    "metro-cache",
+    ".metro-cache",
+    "__generated__",
+
+    // Flutter
+    ".dart_tool",
+    ".dart_tool/flutter_gen",
+    ".flutter-plugins",
+    ".flutter-plugins-dependencies",
+    ".fvm",
+    "*.freezed.dart",
+    "*.g.dart",
+    "*.gr.dart",
+    "*.config.dart",
+    "*.dill",
+    "*.snapshot",
+    "linux",
+    "macos",
+    "windows",
+    "web",
+
     // Misc
-    "*.tsbuildinfo",
-    "*.d.ts.map",
     "tmp",
     "temp",
     ".DS_Store",

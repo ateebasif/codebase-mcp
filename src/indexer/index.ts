@@ -1,31 +1,97 @@
 import fs from "node:fs";
+import path from "node:path";
 
 import { config } from "@/config";
 import { isLikelyBinaryBuffer } from "@/utils/binary";
 import {
-  getFileHash,
-  insertChunkEmbedding,
+  deleteFileFromProject,
+  deleteFilesNotInProject,
+  insertChunkEmbeddings,
+  listFileHashesForProject,
+  listFilePathsForProject,
   replaceFileChunks,
   updateProjectEmbedDims,
+  updateProjectSummary,
   upsertFileIndex,
-  wipeProjectIndex
+  wipeProjectIndex,
 } from "@/db/queries";
-import { updateProjectIndexTimestamp, type ProjectRecord } from "@/db/registry";
+import {
+  getProjectByIdOrName,
+  updateProjectIndexTimestamp,
+  type ProjectRecord,
+} from "@/db/registry";
 import { getEmbedder } from "@/embedder/factory";
 import { indexGitHistory } from "@/git/indexer";
-import { chunkFile } from "@/indexer/chunker";
+import { buildChunkEmbedContent, chunkFile } from "@/indexer/chunker";
 import { embedInBatches } from "@/indexer/embedder";
+import { isUsableProjectSummary, summarizeFile, summarizeProject } from "@/indexer/summarizer";
 import { walkProject } from "@/indexer/walker";
 import { sha256 } from "@/utils/hash";
 import { logger } from "@/utils/logger";
 
-export async function indexProject(project: ProjectRecord, full = false) {
+function samplePathScore(rel: string): number {
+  const lower = rel.toLowerCase();
+  let s = 0;
+  if (lower.endsWith("readme.md")) s += 100;
+  if (lower.endsWith("package.json")) s += 90;
+  if (/\/index\.(ts|tsx|js|mts|cts)$/i.test(rel)) s += 80;
+  if (lower.endsWith("main.ts") || lower.endsWith("main.tsx")) s += 70;
+  if (lower.includes("server.ts") || lower.includes("server.tsx")) s += 55;
+  if (lower.endsWith("app.ts") || lower.endsWith("app.tsx")) s += 45;
+  return s;
+}
+
+function pickSampleRelativePaths(relPaths: string[], max = 10): string[] {
+  return [...relPaths]
+    .sort((a, b) => samplePathScore(b) - samplePathScore(a))
+    .slice(0, max);
+}
+
+function readSampleContents(root: string, rels: string[]): string[] {
+  const out: string[] = [];
+  for (const rel of rels) {
+    try {
+      const full = path.join(root, rel);
+      const buf = fs.readFileSync(full);
+      if (isLikelyBinaryBuffer(buf)) continue;
+      out.push(`// ${rel}\n${buf.toString("utf8")}`);
+    } catch {
+      /* skip missing/unreadable */
+    }
+  }
+  return out;
+}
+
+const projectIndexRuns = new Map<string, Promise<void>>();
+
+export async function indexProject(project: ProjectRecord, full = false): Promise<void> {
+  const existingRun = projectIndexRuns.get(project.id);
+  if (existingRun) {
+    logger.info("Index already running; waiting for existing run", {
+      project: project.id,
+    });
+    await existingRun;
+    return;
+  }
+
+  const run = indexProjectUnlocked(project, full);
+  projectIndexRuns.set(project.id, run);
+  try {
+    await run;
+  } finally {
+    if (projectIndexRuns.get(project.id) === run) {
+      projectIndexRuns.delete(project.id);
+    }
+  }
+}
+
+async function indexProjectUnlocked(project: ProjectRecord, full = false): Promise<void> {
   let p = project;
   if (p.embed_dims !== config.embedDims) {
     logger.warn("EMBED_DIMS mismatch; wiping indexed data for project", {
       project: p.id,
       stored: p.embed_dims,
-      config: config.embedDims
+      config: config.embedDims,
     });
     await wipeProjectIndex(p.id);
     await updateProjectEmbedDims(p.id, config.embedDims);
@@ -34,35 +100,118 @@ export async function indexProject(project: ProjectRecord, full = false) {
 
   const embedder = getEmbedder(p.embed_provider);
   const files = walkProject(p.source_path);
+  const sourcePaths = files.map((file) => file.relPath);
+  const existingFiles = new Map(
+    (await listFileHashesForProject(p.id)).map((file) => [file.path, file])
+  );
+  await deleteFilesNotInProject(p.id, sourcePaths);
   let indexedFiles = 0;
   let indexedChunks = 0;
+
+  let headProject: ProjectRecord = (await getProjectByIdOrName(p.id)) ?? p;
+  if (config.summaryEnabled && embedder.providerName === "ollama" && !isUsableProjectSummary(headProject.summary)) {
+    const tree = sourcePaths.slice(0, 1200).join("\n");
+    const samplePaths = pickSampleRelativePaths(sourcePaths);
+    const samples = readSampleContents(p.source_path, samplePaths);
+    const projMeta = await summarizeProject(p.name, tree, samples, embedder);
+    if (projMeta) {
+      await updateProjectSummary(
+        p.id,
+        projMeta.summary,
+        projMeta.techStack,
+        projMeta.mainFeatures,
+      );
+      headProject = {
+        ...headProject,
+        summary: projMeta.summary,
+        tech_stack: projMeta.techStack,
+        main_features: projMeta.mainFeatures,
+      };
+    } else {
+      await updateProjectSummary(p.id, "", [], []);
+      headProject = {
+        ...headProject,
+        summary: null,
+        tech_stack: null,
+        main_features: null,
+      };
+    }
+  }
 
   for (const file of files) {
     try {
       const raw = fs.readFileSync(file.absPath);
       if (isLikelyBinaryBuffer(raw)) {
+        await deleteFileFromProject(p.id, file.relPath);
         logger.warn("index.skip_binary", { project: p.id, path: file.relPath });
         continue;
       }
       const content = raw.toString("utf8");
       const hash = sha256(content);
-      const prevHash = await getFileHash(p.id, file.relPath);
+      const prevFile = existingFiles.get(file.relPath);
+      const prevHash = prevFile?.hash ?? null;
       if (!full && prevHash === hash) continue;
 
-      const { language, chunks } = chunkFile(file.absPath, file.relPath);
-      if (chunks.length === 0) continue;
+      const { language, chunks, metadata } = chunkFile(
+        file.absPath,
+        file.relPath,
+      );
+      if (chunks.length === 0) {
+        await deleteFileFromProject(p.id, file.relPath);
+        continue;
+      }
 
-      const fileId = await upsertFileIndex(p.id, file.relPath, language, file.sizeBytes, hash);
-      const chunkIds = await replaceFileChunks(
+      const fileSummary =
+        (await summarizeFile(file.relPath, content, metadata.exports, embedder)) ??
+        prevFile?.summary ??
+        null;
+
+      const fileId = await upsertFileIndex(
         p.id,
-        fileId,
-        chunks.map((chunk, idx) => ({ ...chunk, chunk_index: idx }))
+        file.relPath,
+        language,
+        file.sizeBytes,
+        hash,
+        {
+          summary: fileSummary,
+          exports: metadata.exports,
+          imports: metadata.imports,
+          tags: metadata.tags,
+        },
       );
 
-      const vectors = await embedInBatches(embedder, chunks.map((c) => c.content));
-      for (let i = 0; i < chunkIds.length; i++) {
-        await insertChunkEmbedding(chunkIds[i], vectors[i]);
-      }
+      const rowsForDb = chunks.map((chunk, idx) => {
+        const embedText = buildChunkEmbedContent({
+          projectName: headProject.name,
+          projectSummary: headProject.summary ?? null,
+          relPath: file.relPath,
+          fileSummary,
+          chunk_type: chunk.chunk_type,
+          name: chunk.name,
+          line_start: chunk.line_start,
+          line_end: chunk.line_end,
+          body: chunk.content,
+        });
+        return {
+          chunk_index: idx,
+          chunk_type: chunk.chunk_type,
+          name: chunk.name,
+          content: embedText,
+          line_start: chunk.line_start,
+          line_end: chunk.line_end,
+          token_count: chunk.token_count,
+        };
+      });
+
+      const chunkIds = await replaceFileChunks(p.id, fileId, rowsForDb);
+
+      const vectors = await embedInBatches(
+        embedder,
+        rowsForDb.map((c) => c.content),
+      );
+      await insertChunkEmbeddings(
+        chunkIds.map((chunkId, i) => ({ chunkId, embedding: vectors[i] }))
+      );
 
       indexedFiles += 1;
       indexedChunks += chunks.length;
@@ -70,7 +219,7 @@ export async function indexProject(project: ProjectRecord, full = false) {
       logger.warn("index.file_failed", {
         project: p.id,
         path: file.relPath,
-        error: error instanceof Error ? error.message : String(error)
+        error: error instanceof Error ? error.message : String(error),
       });
     }
   }
@@ -80,9 +229,29 @@ export async function indexProject(project: ProjectRecord, full = false) {
   } catch (error) {
     logger.warn("index.git_failed", {
       project: p.id,
-      error: error instanceof Error ? error.message : String(error)
+      error: error instanceof Error ? error.message : String(error),
     });
   }
+
+  headProject = (await getProjectByIdOrName(p.id)) ?? headProject;
+  if (config.summaryEnabled && embedder.providerName === "ollama" && !isUsableProjectSummary(headProject.summary)) {
+    const paths = await listFilePathsForProject(p.id);
+    const tree = paths.slice(0, 1200).join("\n");
+    const samplePaths = pickSampleRelativePaths(paths);
+    const samples = readSampleContents(p.source_path, samplePaths);
+    const projMeta = await summarizeProject(p.name, tree, samples, embedder);
+    if (projMeta) {
+      await updateProjectSummary(
+        p.id,
+        projMeta.summary,
+        projMeta.techStack,
+        projMeta.mainFeatures,
+      );
+    } else {
+      await updateProjectSummary(p.id, "", [], []);
+    }
+  }
+
   await updateProjectIndexTimestamp(p.id);
   logger.info("Index complete", { project: p.id, indexedFiles, indexedChunks });
 }

@@ -5,7 +5,7 @@ export class GeminiEmbedder implements EmbedderProvider {
   readonly modelName = "text-embedding-004";
   readonly providerName = "gemini";
 
-  async embed(_texts: string[]): Promise<number[][]> {
+  async embed(): Promise<number[][]> {
     throw new Error("Gemini embedder not yet implemented");
   }
 }

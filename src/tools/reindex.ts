@@ -2,9 +2,9 @@ import { z } from "zod";
 
 import { getProjectByIdOrName } from "@/db/registry";
 import { indexProject } from "@/indexer/index";
-import { session } from "@/state/session";
+import type { ProjectSession } from "@/state/session";
 
-export function registerReindexTool(server: any) {
+export function registerReindexTool(server: any, session: ProjectSession) {
   server.tool(
     "reindex",
     { project: z.string().optional(), full: z.boolean().optional().default(false) },

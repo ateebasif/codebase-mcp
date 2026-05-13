@@ -4,7 +4,7 @@ import { z } from "zod";
 import { checkGitAvailability } from "@/git/detect";
 import type { ProjectRecord } from "@/db/types";
 import { getProjectByIdOrName, updateProjectGitMeta } from "@/db/registry";
-import { session } from "@/state/session";
+import type { ProjectSession } from "@/state/session";
 
 /**
  * Uses stored git root when present; otherwise detects from `source_path` and persists to DB.
@@ -25,7 +25,9 @@ function git(projectRoot: string, args: string[]): string {
     });
   } catch (e: unknown) {
     const err = e as { stderr?: Buffer; message?: string };
-    throw new Error(err.stderr?.toString() || err.message || "git failed");
+    throw new Error(err.stderr?.toString() || err.message || "git failed", {
+      cause: e
+    });
   }
 }
 
@@ -74,7 +76,7 @@ function jsonPayload(payload: GitLogPayload): { content: Array<{ type: "text"; t
   return { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }] };
 }
 
-export function registerGitTools(server: any) {
+export function registerGitTools(server: any, session: ProjectSession) {
   server.tool(
     "git_log",
     "Lists or searches commits (git log --oneline). Omit query, use empty query, or phrases like \"all commits\" / \"recent\" for latest commits. Other queries filter by substring on the one-line summary only.",

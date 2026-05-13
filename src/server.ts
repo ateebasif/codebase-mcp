@@ -19,6 +19,7 @@ import { registerReadTool } from "@/tools/read";
 import { registerReindexTool } from "@/tools/reindex";
 import { registerSearchTool } from "@/tools/search";
 import { registerTreeTool } from "@/tools/tree";
+import { createProjectSession, type ProjectSession } from "@/state/session";
 
 installMcpToolHooks();
 
@@ -36,19 +37,19 @@ function logIncomingMcpBody(body: unknown, sessionId: string | null): void {
   else logger.info("mcp.rpc.in", { sessionId, body: truncateForLog(body) });
 }
 
-export function createServer() {
+export function createServer(projectSession: ProjectSession) {
   const server = new McpServer({
     name: "codebase-mcp",
     version: "1.0.0"
   });
 
-  registerProjectTools(server);
-  registerAskTool(server);
-  registerTreeTool(server);
-  registerReadTool(server);
-  registerSearchTool(server);
-  registerReindexTool(server);
-  registerGitTools(server);
+  registerProjectTools(server, projectSession);
+  registerAskTool(server, projectSession);
+  registerTreeTool(server, projectSession);
+  registerReadTool(server, projectSession);
+  registerSearchTool(server, projectSession);
+  registerReindexTool(server, projectSession);
+  registerGitTools(server, projectSession);
 
   return server;
 }
@@ -66,7 +67,8 @@ export async function startServer() {
       const url = new URL(req.url ?? "/", `http://${host}`);
 
       if (req.method === "GET" && url.pathname === "/sse") {
-        const mcp = createServer();
+        const projectSession = createProjectSession();
+        const mcp = createServer(projectSession);
         const transport = new SSEServerTransport("/messages", res);
         transports.set(transport.sessionId, transport);
         logger.info("mcp.sse.session_open", { sessionId: transport.sessionId });

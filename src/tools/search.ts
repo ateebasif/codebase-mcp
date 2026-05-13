@@ -3,9 +3,9 @@ import path from "node:path";
 import { z } from "zod";
 
 import { getProjectByIdOrName, listFilePathsForProject } from "@/db/registry";
-import { session } from "@/state/session";
+import type { ProjectSession } from "@/state/session";
 
-export function registerSearchTool(server: any) {
+export function registerSearchTool(server: any, session: ProjectSession) {
   server.tool(
     "search_files",
     {

@@ -11,13 +11,13 @@ import {
 } from "@/db/registry";
 import { checkGitAvailability } from "@/git/detect";
 import { indexProject } from "@/indexer/index";
-import { session } from "@/state/session";
+import type { ProjectSession } from "@/state/session";
 
 function slugify(name: string): string {
   return name.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
-export function registerProjectTools(server: any) {
+export function registerProjectTools(server: any, session: ProjectSession) {
   server.tool(
     "register_project",
     {
@@ -69,7 +69,7 @@ export function registerProjectTools(server: any) {
   server.tool(
     "remove_project",
     { name: z.string().min(1), delete_index: z.boolean().optional().default(true) },
-    async ({ name, delete_index: _delete_index }: { name: string; delete_index?: boolean }) => {
+    async ({ name }: { name: string; delete_index?: boolean }) => {
       const project = await getProjectByIdOrName(name);
       if (!project) throw new Error(`Project not found: ${name}`);
       await deleteProjectRecord(project.id);

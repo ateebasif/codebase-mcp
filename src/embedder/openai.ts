@@ -5,7 +5,7 @@ export class OpenAIEmbedder implements EmbedderProvider {
   readonly modelName = "text-embedding-3-small";
   readonly providerName = "openai";
 
-  async embed(_texts: string[]): Promise<number[][]> {
+  async embed(): Promise<number[][]> {
     throw new Error("OpenAI embedder not yet implemented");
   }
 }

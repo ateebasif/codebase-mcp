@@ -25,6 +25,9 @@ export async function initSchema(): Promise<void> {
       embed_dims       INTEGER NOT NULL DEFAULT 768,
       git_available    BOOLEAN DEFAULT FALSE,
       git_repo_root    TEXT,
+      summary          TEXT,
+      tech_stack       TEXT[],
+      main_features    TEXT[],
       created_at       TIMESTAMPTZ DEFAULT NOW(),
       last_indexed_at  TIMESTAMPTZ
     )
@@ -38,6 +41,10 @@ export async function initSchema(): Promise<void> {
       language         TEXT,
       size_bytes       INTEGER,
       hash             TEXT,
+      summary          TEXT,
+      exports          TEXT[],
+      imports          TEXT[],
+      tags             TEXT[],
       last_indexed_at  TIMESTAMPTZ,
       UNIQUE(project_id, path)
     )
@@ -127,6 +134,8 @@ export async function initSchema(): Promise<void> {
   `);
 
   await sql`CREATE INDEX IF NOT EXISTS idx_file_index_project ON file_index(project_id)`;
+  await sql`CREATE INDEX IF NOT EXISTS idx_file_index_project_path ON file_index(project_id, path)`;
+  await sql`CREATE INDEX IF NOT EXISTS idx_file_index_exports ON file_index USING GIN (exports)`;
   await sql`CREATE INDEX IF NOT EXISTS idx_file_chunks_project ON file_chunks(project_id)`;
   await sql`CREATE INDEX IF NOT EXISTS idx_file_chunks_file ON file_chunks(file_id)`;
   await sql`CREATE INDEX IF NOT EXISTS idx_git_commits_project ON git_commits(project_id)`;

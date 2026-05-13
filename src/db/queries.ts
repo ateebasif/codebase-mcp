@@ -20,14 +20,36 @@ export interface ChunkSearchRow {
   path: string;
   language: string | null;
   distance: number;
+  file_id: number;
+  file_summary: string | null;
+}
+
+export interface FileIndexUpsertMeta {
+  summary?: string | null;
+  exports: string[];
+  imports: string[];
+  tags: string[];
+}
+
+export interface FileHashRow {
+  path: string;
+  hash: string | null;
+  summary: string | null;
 }
 
 function vectorLiteral(vec: number[]): string {
   const parts = vec.map((n) => {
-    if (!Number.isFinite(n)) throw new Error("Embedding contains non-finite values");
+    if (!Number.isFinite(n))
+      throw new Error("Embedding contains non-finite values");
     return String(n);
   });
   return `[${parts.join(",")}]`;
+}
+
+function asStringArray(v: unknown): string[] | null {
+  if (v == null) return null;
+  if (Array.isArray(v)) return v.map((x) => String(x));
+  return null;
 }
 
 function mapProjectRow(row: Record<string, unknown>): ProjectRecord {
@@ -43,7 +65,11 @@ function mapProjectRow(row: Record<string, unknown>): ProjectRecord {
     git_available: Boolean(row.git_available),
     git_repo_root: (row.git_repo_root as string | null) ?? null,
     created_at: ca instanceof Date ? ca.toISOString() : String(ca),
-    last_indexed_at: li == null ? null : li instanceof Date ? li.toISOString() : String(li)
+    last_indexed_at:
+      li == null ? null : li instanceof Date ? li.toISOString() : String(li),
+    summary: row.summary == null ? null : String(row.summary),
+    tech_stack: asStringArray(row.tech_stack),
+    main_features: asStringArray(row.main_features),
   };
 }
 
@@ -53,7 +79,9 @@ export async function listProjects(): Promise<ProjectRecord[]> {
   return rows.map((r) => mapProjectRow(r as Record<string, unknown>));
 }
 
-export async function getProjectByIdOrName(nameOrId: string): Promise<ProjectRecord | null> {
+export async function getProjectByIdOrName(
+  nameOrId: string,
+): Promise<ProjectRecord | null> {
   const sql = getDb();
   const rows = await sql`
     SELECT * FROM projects WHERE id = ${nameOrId} OR name = ${nameOrId} LIMIT 1
@@ -63,7 +91,7 @@ export async function getProjectByIdOrName(nameOrId: string): Promise<ProjectRec
 }
 
 export async function insertProject(
-  project: Omit<ProjectRecord, "created_at" | "last_indexed_at">
+  project: Omit<ProjectRecord, "created_at" | "last_indexed_at">,
 ): Promise<void> {
   const sql = getDb();
   await sql`
@@ -77,7 +105,7 @@ export async function insertProject(
 
 /** Same row identity (`id` slug): update paths/settings so re-register after a failed index works. */
 export async function upsertProject(
-  project: Omit<ProjectRecord, "created_at" | "last_indexed_at">
+  project: Omit<ProjectRecord, "created_at" | "last_indexed_at">,
 ): Promise<void> {
   const sql = getDb();
   await sql`
@@ -97,7 +125,9 @@ export async function upsertProject(
   `;
 }
 
-export async function updateProjectIndexTimestamp(projectId: string): Promise<void> {
+export async function updateProjectIndexTimestamp(
+  projectId: string,
+): Promise<void> {
   const sql = getDb();
   await sql`UPDATE projects SET last_indexed_at = NOW() WHERE id = ${projectId}`;
 }
@@ -105,7 +135,7 @@ export async function updateProjectIndexTimestamp(projectId: string): Promise<vo
 export async function updateProjectGitMeta(
   projectId: string,
   gitAvailable: boolean,
-  repoRoot: string | null
+  repoRoot: string | null,
 ): Promise<void> {
   const sql = getDb();
   await sql`
@@ -113,9 +143,28 @@ export async function updateProjectGitMeta(
   `;
 }
 
-export async function updateProjectEmbedDims(projectId: string, embedDims: number): Promise<void> {
+export async function updateProjectEmbedDims(
+  projectId: string,
+  embedDims: number,
+): Promise<void> {
   const sql = getDb();
   await sql`UPDATE projects SET embed_dims = ${embedDims} WHERE id = ${projectId}`;
+}
+
+export async function updateProjectSummary(
+  projectId: string,
+  summary: string,
+  techStack: string[],
+  mainFeatures: string[],
+): Promise<void> {
+  const sql = getDb();
+  await sql`
+    UPDATE projects
+    SET summary = ${summary},
+        tech_stack = ${sql.array(techStack)},
+        main_features = ${sql.array(mainFeatures)}
+    WHERE id = ${projectId}
+  `;
 }
 
 export async function removeProject(projectId: string): Promise<void> {
@@ -130,7 +179,9 @@ export async function wipeProjectIndex(projectId: string): Promise<void> {
   await sql`DELETE FROM git_commits WHERE project_id = ${projectId}`;
 }
 
-export async function listFilePathsForProject(projectId: string): Promise<string[]> {
+export async function listFilePathsForProject(
+  projectId: string,
+): Promise<string[]> {
   const sql = getDb();
   const rows = await sql`
     SELECT path FROM file_index WHERE project_id = ${projectId} ORDER BY path ASC
@@ -143,24 +194,39 @@ export async function upsertFileIndex(
   relPath: string,
   language: string,
   sizeBytes: number,
-  hash: string
+  hash: string,
+  meta: FileIndexUpsertMeta,
 ): Promise<number> {
   const sql = getDb();
+  const summary = meta.summary ?? null;
+  const exportsArr = meta.exports;
+  const importsArr = meta.imports;
+  const tagsArr = meta.tags;
   const rows = await sql`
-    INSERT INTO file_index (project_id, path, language, size_bytes, hash, last_indexed_at)
-    VALUES (${projectId}, ${relPath}, ${language}, ${sizeBytes}, ${hash}, NOW())
+    INSERT INTO file_index
+      (project_id, path, language, size_bytes, hash, last_indexed_at, summary, exports, imports, tags)
+    VALUES
+      (${projectId}, ${relPath}, ${language}, ${sizeBytes}, ${hash}, NOW(),
+       ${summary}, ${sql.array(exportsArr)}, ${sql.array(importsArr)}, ${sql.array(tagsArr)})
     ON CONFLICT (project_id, path)
     DO UPDATE SET
       language = EXCLUDED.language,
       size_bytes = EXCLUDED.size_bytes,
       hash = EXCLUDED.hash,
-      last_indexed_at = NOW()
+      last_indexed_at = NOW(),
+      summary = COALESCE(EXCLUDED.summary, file_index.summary),
+      exports = EXCLUDED.exports,
+      imports = EXCLUDED.imports,
+      tags = EXCLUDED.tags
     RETURNING id
   `;
   return Number((rows[0] as { id: number }).id);
 }
 
-export async function getFileHash(projectId: string, relPath: string): Promise<string | null> {
+export async function getFileHash(
+  projectId: string,
+  relPath: string,
+): Promise<string | null> {
   const sql = getDb();
   const rows = await sql`
     SELECT hash FROM file_index WHERE project_id = ${projectId} AND path = ${relPath}
@@ -169,37 +235,110 @@ export async function getFileHash(projectId: string, relPath: string): Promise<s
   return row?.hash ?? null;
 }
 
+export async function listFileHashesForProject(projectId: string): Promise<FileHashRow[]> {
+  const sql = getDb();
+  const rows = await sql`
+    SELECT path, hash, summary FROM file_index WHERE project_id = ${projectId}
+  `;
+  return rows.map((row) => ({
+    path: String(row.path),
+    hash: row.hash == null ? null : String(row.hash),
+    summary: row.summary == null ? null : String(row.summary)
+  }));
+}
+
+export async function deleteFilesNotInProject(projectId: string, paths: string[]): Promise<void> {
+  const sql = getDb();
+  if (paths.length === 0) {
+    await sql`DELETE FROM file_index WHERE project_id = ${projectId}`;
+    return;
+  }
+  await sql`
+    DELETE FROM file_index
+    WHERE project_id = ${projectId}
+      AND NOT (path = ANY(${sql.array(paths)}))
+  `;
+}
+
+export async function deleteFileFromProject(projectId: string, relPath: string): Promise<void> {
+  const sql = getDb();
+  await sql`
+    DELETE FROM file_index
+    WHERE project_id = ${projectId}
+      AND path = ${relPath}
+  `;
+}
+
 export async function replaceFileChunks(
   projectId: string,
   fileId: number,
-  chunks: FileChunkInsert[]
+  chunks: FileChunkInsert[],
 ): Promise<number[]> {
   const sql = getDb();
   await sql`DELETE FROM file_chunks WHERE file_id = ${fileId} AND project_id = ${projectId}`;
 
-  const chunkIds: number[] = [];
-  for (const chunk of chunks) {
-    const rows = await sql`
+  if (chunks.length === 0) return [];
+
+  const rows = await sql`
+    WITH inserted AS (
       INSERT INTO file_chunks
-        (project_id, file_id, chunk_index, chunk_type, name, content, line_start, line_end, token_count)
-      VALUES
-        (${projectId}, ${fileId}, ${chunk.chunk_index}, ${chunk.chunk_type}, ${chunk.name},
-         ${chunk.content}, ${chunk.line_start}, ${chunk.line_end}, ${chunk.token_count})
-      RETURNING id
-    `;
-    chunkIds.push(Number((rows[0] as { id: number }).id));
-  }
-  return chunkIds;
+      ${sql(
+        chunks.map((chunk) => ({
+          project_id: projectId,
+          file_id: fileId,
+          chunk_index: chunk.chunk_index,
+          chunk_type: chunk.chunk_type,
+          name: chunk.name,
+          content: chunk.content,
+          line_start: chunk.line_start,
+          line_end: chunk.line_end,
+          token_count: chunk.token_count
+        })),
+        "project_id",
+        "file_id",
+        "chunk_index",
+        "chunk_type",
+        "name",
+        "content",
+        "line_start",
+        "line_end",
+        "token_count"
+      )}
+      RETURNING id, chunk_index
+    )
+    SELECT id FROM inserted ORDER BY chunk_index ASC
+  `;
+  return rows.map((row) => Number((row as { id: number }).id));
 }
 
-export async function insertChunkEmbedding(chunkId: number, embedding: number[]): Promise<void> {
+export async function insertChunkEmbedding(
+  chunkId: number,
+  embedding: number[],
+): Promise<void> {
   const sql = getDb();
   const lit = vectorLiteral(embedding);
   await sql.unsafe(
     `INSERT INTO chunk_embeddings (chunk_id, embedding)
      VALUES ($1, $2::vector)
      ON CONFLICT (chunk_id) DO UPDATE SET embedding = EXCLUDED.embedding`,
-    [chunkId, lit]
+    [chunkId, lit],
+  );
+}
+
+export async function insertChunkEmbeddings(
+  rows: Array<{ chunkId: number; embedding: number[] }>,
+): Promise<void> {
+  if (rows.length === 0) return;
+  const sql = getDb();
+  const valuesSql = rows
+    .map((_, idx) => `($${idx * 2 + 1}, $${idx * 2 + 2}::vector)`)
+    .join(", ");
+  const params = rows.flatMap((row) => [row.chunkId, vectorLiteral(row.embedding)]);
+  await sql.unsafe(
+    `INSERT INTO chunk_embeddings (chunk_id, embedding)
+     VALUES ${valuesSql}
+     ON CONFLICT (chunk_id) DO UPDATE SET embedding = EXCLUDED.embedding`,
+    params,
   );
 }
 
@@ -207,7 +346,7 @@ export async function upsertGitEmbedding(
   projectId: string,
   entryType: string,
   refId: number,
-  embedding: number[]
+  embedding: number[],
 ): Promise<void> {
   const sql = getDb();
   const lit = vectorLiteral(embedding);
@@ -216,7 +355,7 @@ export async function upsertGitEmbedding(
      VALUES ($1, $2, $3, $4::vector)
      ON CONFLICT (project_id, entry_type, ref_id)
      DO UPDATE SET embedding = EXCLUDED.embedding`,
-    [projectId, entryType, refId, lit]
+    [projectId, entryType, refId, lit],
   );
 }
 
@@ -229,7 +368,7 @@ export async function insertGitCommit(
     committed_at: string;
     message: string;
     body: string;
-  }
+  },
 ): Promise<number> {
   const sql = getDb();
   const rows = await sql`
@@ -247,7 +386,19 @@ export async function insertGitCommit(
   return Number((found[0] as { id: number }).id);
 }
 
-export async function upsertGitDiff(commitId: number, filePath: string, diffContent: string): Promise<void> {
+export async function listGitCommitHashes(projectId: string): Promise<string[]> {
+  const sql = getDb();
+  const rows = await sql`
+    SELECT hash FROM git_commits WHERE project_id = ${projectId}
+  `;
+  return rows.map((row) => String(row.hash));
+}
+
+export async function upsertGitDiff(
+  commitId: number,
+  filePath: string,
+  diffContent: string,
+): Promise<void> {
   const sql = getDb();
   await sql`DELETE FROM git_diffs WHERE commit_id = ${commitId} AND file_path = ${filePath}`;
   await sql`
@@ -260,13 +411,14 @@ export async function searchChunks(
   projectId: string,
   queryVector: number[],
   topK: number,
-  languageFilter?: string
+  languageFilter?: string,
 ): Promise<ChunkSearchRow[]> {
   const sql = getDb();
   const lit = vectorLiteral(queryVector);
   if (languageFilter) {
     const rows = await sql.unsafe(
       `SELECT c.content, c.name, c.chunk_type, c.line_start, c.line_end, f.path, f.language,
+              f.id AS file_id, f.summary AS file_summary,
               ce.embedding <=> $1::vector AS distance
        FROM chunk_embeddings ce
        INNER JOIN file_chunks c ON c.id = ce.chunk_id
@@ -274,12 +426,13 @@ export async function searchChunks(
        WHERE c.project_id = $2 AND f.language = $3
        ORDER BY ce.embedding <=> $1::vector ASC
        LIMIT $4`,
-      [lit, projectId, languageFilter, topK]
+      [lit, projectId, languageFilter, topK],
     );
     return rows as unknown as ChunkSearchRow[];
   }
   const rows = await sql.unsafe(
     `SELECT c.content, c.name, c.chunk_type, c.line_start, c.line_end, f.path, f.language,
+            f.id AS file_id, f.summary AS file_summary,
             ce.embedding <=> $1::vector AS distance
      FROM chunk_embeddings ce
      INNER JOIN file_chunks c ON c.id = ce.chunk_id
@@ -287,7 +440,7 @@ export async function searchChunks(
      WHERE c.project_id = $2
      ORDER BY ce.embedding <=> $1::vector ASC
      LIMIT $3`,
-    [lit, projectId, topK]
+    [lit, projectId, topK],
   );
   return rows as unknown as ChunkSearchRow[];
 }
@@ -295,7 +448,7 @@ export async function searchChunks(
 export async function searchGitEmbeddings(
   projectId: string,
   queryVector: number[],
-  limit: number
+  limit: number,
 ): Promise<unknown[]> {
   const sql = getDb();
   const lit = vectorLiteral(queryVector);
@@ -305,7 +458,23 @@ export async function searchGitEmbeddings(
      WHERE project_id = $2
      ORDER BY embedding <=> $1::vector ASC
      LIMIT $3`,
-    [lit, projectId, limit]
+    [lit, projectId, limit],
   );
   return [...rows];
+}
+
+/** Files whose `exports` array overlaps any of the given keywords (Postgres `&&`). */
+export async function findFileIdsByExportOverlap(
+  projectId: string,
+  keywords: string[],
+): Promise<number[]> {
+  if (keywords.length === 0) return [];
+  const sql = getDb();
+  const rows = await sql`
+    SELECT id FROM file_index
+    WHERE project_id = ${projectId}
+      AND exports IS NOT NULL
+      AND exports && ${sql.array(keywords)}
+  `;
+  return rows.map((r) => Number((r as { id: number }).id));
 }

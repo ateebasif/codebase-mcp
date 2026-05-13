@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { getProjectByIdOrName, listFilePathsForProject } from "@/db/registry";
-import { session } from "@/state/session";
+import type { ProjectSession } from "@/state/session";
 
 function buildTree(paths: string[], depth: number): string {
   const root: Record<string, any> = {};
@@ -27,7 +27,7 @@ function buildTree(paths: string[], depth: number): string {
   return lines.join("\n");
 }
 
-export function registerTreeTool(server: any) {
+export function registerTreeTool(server: any, session: ProjectSession) {
   server.tool(
     "get_project_tree",
     { project: z.string().optional(), depth: z.number().int().min(1).max(10).optional().default(3) },

@@ -8,10 +8,14 @@
     "start": "bun src/index.ts",
     "build": "bun build src/index.ts --outdir dist --target bun",
     "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
     "db:up": "docker compose up -d codebase-db",
     "db:down": "docker compose down",
     "db:logs": "docker compose logs -f codebase-db",
-    "db:wipe": "bun src/scripts/wipe-db.ts"
+    "db:wipe": "bun src/scripts/wipe-db.ts",
+    "verify:index-retrieve": "SUMMARY_ENABLED=false bun src/scripts/verify-index-retrieve.ts",
+    "verify:summary-staleness": "bun src/scripts/verify-summary-staleness.ts",
+    "verify:indexing": "bun run verify:index-retrieve && bun run verify:summary-staleness"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",
@@ -23,7 +27,11 @@
     "zod": "^3.24.1"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/bun": "latest",
-    "typescript": "^5.9.2"
+    "eslint": "^10.3.0",
+    "globals": "^17.6.0",
+    "typescript": "^5.9.2",
+    "typescript-eslint": "^8.59.3"
   }
 }

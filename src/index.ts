@@ -19,7 +19,7 @@ async function bootstrap() {
     await updateProjectGitMeta(project.id, git.gitInstalled && git.isGitRepo && git.hasCommits, git.repoRoot);
     const refreshed = await getProjectByIdOrName(project.id);
     if (!refreshed) continue;
-    await indexProject(refreshed, false);
+    if (config.startupIndex) await indexProject(refreshed, false);
     startWatcher(refreshed);
   }
 

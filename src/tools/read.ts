@@ -3,9 +3,9 @@ import path from "node:path";
 import { z } from "zod";
 
 import { getProjectByIdOrName } from "@/db/registry";
-import { session } from "@/state/session";
+import type { ProjectSession } from "@/state/session";
 
-export function registerReadTool(server: any) {
+export function registerReadTool(server: any, session: ProjectSession) {
   server.tool(
     "read_file",
     {

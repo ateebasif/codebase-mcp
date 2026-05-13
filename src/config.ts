@@ -29,7 +29,11 @@ export const config = {
   gitIndexDiffs: process.env.GIT_INDEX_DIFFS !== "false",
   watchEnabled: process.env.WATCH_ENABLED !== "false",
   watchDebounceMs: Number(process.env.WATCH_DEBOUNCE_MS ?? 2_000),
+  startupIndex: process.env.STARTUP_INDEX === "true",
   port: Number(process.env.PORT ?? 3333),
+  /** Opt-in: set SUMMARY_ENABLED=true to call Ollama for file/project summaries at index time. */
+  summaryEnabled: process.env.SUMMARY_ENABLED === "true",
+  summaryModel: process.env.SUMMARY_MODEL ?? "llama3.2:latest",
 
   ignorePatterns: [
     // Version control

@@ -51,9 +51,83 @@ Including but not limited to:
 
 ## 3) Add a project for indexing
 
-Use the **`register_project`** tool from your MCP client.
+Use the **`register_project`** tool from your MCP client (Cursor or Claude Desktop). You can either **type a natural-language request in chat** (the assistant calls the tool for you) or **invoke the tool manually** and paste a JSON payload.
 
-### Example payload
+### Finding the absolute `path` (recommended)
+
+`register_project` requires an **absolute** filesystem path to the **repository root** (the folder that usually contains `.git`, `package.json`, or your main source tree). Relative paths like `./my-app` or `~/code/my-app` may **not** work unless your client expands `~` before sending the tool argument.
+
+**macOS or Linux — use the terminal**
+
+1. Open Terminal (or your integrated terminal in the editor).
+2. Change into the project folder:  
+   `cd /path/to/your/repo`
+3. Print the current directory:  
+   `pwd`
+4. Copy the full line of output (e.g. `/Users/you/projects/my-api`) and use that exact string as **`path`**.
+
+**Windows — PowerShell**
+
+1. `cd` into your repo root, e.g.  
+   `cd C:\Users\you\projects\my-api`
+2. Run:  
+   `(Get-Location).Path`  
+3. Copy the printed path and use it as **`path`**.
+
+**Windows — Command Prompt**
+
+1. `cd` into your repo root.
+2. Run:  
+   `echo %CD%`  
+3. Copy the result for **`path`**.
+
+If the path contains **spaces** (e.g. `.../Personal Projects/my-app`), that is fine: pass the **whole** path as one string. In chat you can wrap it in backticks or quotes so the assistant does not split it.
+
+---
+
+### Register from chat (natural language)
+
+In **Cursor** or **Claude Desktop**, once **codebase-mcp** is connected and **`bun run dev`** is running, you can describe what you want in plain English. The model should use the **`register_project`** tool with structured arguments.
+
+**What to include in your message**
+
+| Idea | What to tell the assistant |
+| ---- | --------------------------- |
+| Human-readable label | A **`name`** string (e.g. `my-api`, `work-monorepo`). This becomes the project **slug** in the database (e.g. `my-api`). |
+| Repo location | The **`path`** you copied from **`pwd`** (or Windows equivalents above). |
+| Embeddings backend | Usually **`embed_provider`: `ollama`** (default). Other providers exist in the schema but are not fully implemented for embeddings in this repo yet. |
+
+**Example prompts** (edit the path and name to match your machine):
+
+```text
+Please call the codebase-mcp tool register_project with:
+- name: "my-api"
+- path: "/Users/you/projects/my-api"
+- embed_provider: "ollama"
+```
+
+```text
+Register my repo for indexing. Project name: backend-service.
+Absolute path (from pwd): /home/you/code/backend-service. Use Ollama for embeddings.
+```
+
+```text
+Use register_project: name `codebase-mcp`, path `/Users/you/Downloads/codebase-mcp`, embed_provider ollama.
+```
+
+**After a successful register**
+
+- You should see a short confirmation like **Registered and indexed project "…" (…)**.
+- That project becomes the **active** project, so later **`ask_codebase`** calls can omit **`project`** unless you work with multiple repos.
+- To **refresh** vectors after large local changes, ask for **`reindex`** with **`full`: true** (see **§7 Reindex a project** below).
+
+If the assistant does not call the tool, say explicitly: *“Use the MCP tool `register_project` with the following arguments: …”* or open the **tools** UI in your client and run **`register_project`** with the JSON in the next subsection.
+
+---
+
+### Example JSON payload (manual tool call)
+
+If your client lets you paste arguments as JSON:
 
 ```json
 {
@@ -69,6 +143,8 @@ What happens automatically:
 - Git availability is detected and stored (`git_repo_root`, `git_available`)
 - A **full** index runs (walk files, chunk, embed, store in Postgres)
 - The **active project** is set to this project’s id (slug), so later tools can omit `project` when you want to target it
+
+For a shorter overview of the same flow, see the **[README](README.md)** section **Register a project from chat**.
 
 ## 4) Check project list
 

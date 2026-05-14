@@ -4,22 +4,24 @@ This guide shows how to:
 
 - run Postgres (pgvector) and start the MCP server
 - register codebases for indexing
-- list projects and query indexed code
+- list projects and query indexed **code and documents**
 - connect this server to **Claude Desktop** or Cursor over SSE
 
 ## 1) Prerequisites
 
 - [Bun](https://bun.sh/) installed
 - **Docker** — used to run PostgreSQL with [pgvector](https://github.com/pgvector/pgvector) (see `docker-compose.yml` in this repo)
-- **Ollama** running locally if you use the default embedder (`nomic-embed-text`)
+- **Ollama** running locally if you use the default embedder (see `.env.example`: **`qwen3-embedding:4b`** by default; **`nomic-embed-text`** is documented there as a lighter alternative)
 
 Copy `.env.example` to `.env` and adjust as needed. Important variables:
 
 - **`DATABASE_URL`** — default matches Docker Compose (`postgres://codebase:codebase@localhost:5433/codebase_mcp`). Change this if you use another Postgres host or port.
 - **`PORT`** — HTTP port for the MCP server (default **3333**). The SSE URL is `http://localhost:<PORT>/sse`.
-- **`EMBED_DIMS`** — must match your embedding model (default **768** for `nomic-embed-text`).
+- **`EMBED_MODEL`** / **`EMBED_DIMS`** — must match what Ollama returns for that model (defaults in `.env.example`: **2560** for `qwen3-embedding:4b`, **768** for `nomic-embed-text`). If you change dims after a project is indexed, the server will **re-embed** that project’s index to match.
+- **`EMBED_BATCH_SIZE`** — texts embedded per Ollama request (default **20**). Increase modestly (e.g. **50**) if you want faster indexing and your GPU/RAM allows larger batches.
+- **`MAX_DOC_FILE_SIZE_KB`** — separate size cap for **PDF / DOCX / PPTX** during the walk (larger than normal source files).
 
-All project metadata, file index, chunks, and vectors live in **one PostgreSQL database** — there is no per-project SQLite file anymore.
+All project metadata, file index, chunks, and vectors live in **one PostgreSQL database** — there is no per-project SQLite file anymore. In addition to source and text files, **`.pdf`**, **`.docx`**, and **`.pptx`** under the repo are indexed as document chunks (subject to ignore rules in `src/config.ts`).
 
 ## 2) Start the server
 
@@ -48,6 +50,10 @@ Including but not limited to:
 - `register_project`, `list_projects`, `set_active_project`, `remove_project`
 - `ask_codebase`, `get_project_tree`, `read_file`, `search_files`, `reindex`
 - `git_log`, `git_file_history`, `git_show_diff`
+
+### About `read_file`
+
+The **`read_file`** MCP tool loads text from the active project. For normal source files (for example `.ts`, `.md` that are not binary documents), it reads **live from disk** and can return a line range. For indexed office documents (`.pdf`, `.docx`, `.pptx`), it resolves the path in the database and returns **stored chunks** from the index (see `listIndexedDocumentChunks` in `src/db/queries.ts` and the handler in `src/tools/read.ts`). Chunk windows and limits are described in that tool’s implementation.
 
 ## 3) Add a project for indexing
 
@@ -119,7 +125,7 @@ Use register_project: name `codebase-mcp`, path `/Users/you/Downloads/codebase-m
 
 - You should see a short confirmation like **Registered and indexed project "…" (…)**.
 - That project becomes the **active** project, so later **`ask_codebase`** calls can omit **`project`** unless you work with multiple repos.
-- To **refresh** vectors after large local changes, ask for **`reindex`** with **`full`: true** (see **§7 Reindex a project** below).
+- To **refresh** vectors after large local changes, ask for **`reindex`** with **`full`: true** (see **section 7 — Reindex a project** below).
 
 If the assistant does not call the tool, say explicitly: *“Use the MCP tool `register_project` with the following arguments: …”* or open the **tools** UI in your client and run **`register_project`** with the JSON in the next subsection.
 
@@ -185,6 +191,12 @@ Optional fields:
 - **`project`** — target a specific project instead of the active one
 - **`language_filter`** — e.g. `ts`, `tsx`, `py`
 - **`include_git`** — include git embeddings in retrieval results
+
+**Query tips**
+
+- **Implementation questions** (e.g. “How is `read_file` implemented?”) tend to surface **source files** first when those exist in the index.
+- **Named files** in the query (e.g. `USER_GUIDE.md`, `src/db/queries.ts`) steer retrieval toward that path so in-file questions work better.
+- **Large documents** (PDFs and office files) are retrieved by **semantic** chunk search like code; use `read_file` when you need the full text window for a path the model picked.
 
 ## 7) Reindex a project
 
@@ -290,11 +302,20 @@ You may see Postgres **NOTICE** messages about **IVFFlat** indexes being built w
 
 ### Embeddings
 
+Pull the model that matches **`.env`**:
+
+```bash
+# Default in .env.example
+ollama pull qwen3-embedding:4b
+```
+
+If you switched to **Nomic**:
+
 ```bash
 ollama pull nomic-embed-text
 ```
 
-Confirm Ollama is running if you use **`EMBED_PROVIDER=ollama`**.
+Confirm Ollama is running if you use **`EMBED_PROVIDER=ollama`**. If indexing is slow, try raising **`EMBED_BATCH_SIZE`** in `.env` in small steps (watch for Ollama memory or timeouts). For long registers with little feedback, set **`INDEX_PROGRESS_LOG=true`** temporarily to see per-file progress in the server terminal.
 
 ### Git tools
 

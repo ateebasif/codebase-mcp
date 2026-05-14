@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { config } from "@/config";
+import { isDocumentFilePath } from "@/indexer/doc-paths";
 import { buildIgnoreMatcher } from "@/utils/ignore";
 
 export interface FileEntry {
@@ -13,7 +14,6 @@ export interface FileEntry {
 export function walkProject(projectRoot: string): FileEntry[] {
   const results: FileEntry[] = [];
   const ig = buildIgnoreMatcher(projectRoot);
-  const maxBytes = config.maxFileSizeKb * 1024;
 
   function walk(dir: string) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -28,6 +28,8 @@ export function walkProject(projectRoot: string): FileEntry[] {
       if (!entry.isFile()) continue;
 
       const stat = fs.statSync(absPath);
+      const maxBytes =
+        (isDocumentFilePath(relPath) ? config.maxDocFileSizeKb : config.maxFileSizeKb) * 1024;
       if (stat.size > maxBytes) continue;
       results.push({ absPath, relPath, sizeBytes: stat.size });
     }

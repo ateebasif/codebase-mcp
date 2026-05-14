@@ -1,5 +1,6 @@
 services:
   codebase-db:
+    # pgvector extension >= 0.7 (halfvec) is bundled; pin if your team needs a fixed digest.
     image: pgvector/pgvector:pg16
     container_name: codebase-mcp-db
     environment:

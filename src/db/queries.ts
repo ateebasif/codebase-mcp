@@ -1,4 +1,8 @@
+import path from "node:path";
+
+import { config } from "@/config";
 import { getDb } from "@/db/client";
+import { embeddingColumnSqlType } from "@/db/embedding-pg-type";
 import type { ProjectRecord } from "@/db/types";
 
 export interface FileChunkInsert {
@@ -44,6 +48,11 @@ function vectorLiteral(vec: number[]): string {
     return String(n);
   });
   return `[${parts.join(",")}]`;
+}
+
+/** Cast for query parameters to match `chunk_embeddings.embedding` / `git_embeddings.embedding` column type. */
+function embeddingSqlCast(): string {
+  return `::${embeddingColumnSqlType(config.embedDims)}`;
 }
 
 function asStringArray(v: unknown): string[] | null {
@@ -317,9 +326,10 @@ export async function insertChunkEmbedding(
 ): Promise<void> {
   const sql = getDb();
   const lit = vectorLiteral(embedding);
+  const cast = embeddingSqlCast();
   await sql.unsafe(
     `INSERT INTO chunk_embeddings (chunk_id, embedding)
-     VALUES ($1, $2::vector)
+     VALUES ($1, $2${cast})
      ON CONFLICT (chunk_id) DO UPDATE SET embedding = EXCLUDED.embedding`,
     [chunkId, lit],
   );
@@ -330,8 +340,9 @@ export async function insertChunkEmbeddings(
 ): Promise<void> {
   if (rows.length === 0) return;
   const sql = getDb();
+  const cast = embeddingSqlCast();
   const valuesSql = rows
-    .map((_, idx) => `($${idx * 2 + 1}, $${idx * 2 + 2}::vector)`)
+    .map((_, idx) => `($${idx * 2 + 1}, $${idx * 2 + 2}${cast})`)
     .join(", ");
   const params = rows.flatMap((row) => [row.chunkId, vectorLiteral(row.embedding)]);
   await sql.unsafe(
@@ -350,9 +361,10 @@ export async function upsertGitEmbedding(
 ): Promise<void> {
   const sql = getDb();
   const lit = vectorLiteral(embedding);
+  const cast = embeddingSqlCast();
   await sql.unsafe(
     `INSERT INTO git_embeddings (project_id, entry_type, ref_id, embedding)
-     VALUES ($1, $2, $3, $4::vector)
+     VALUES ($1, $2, $3, $4${cast})
      ON CONFLICT (project_id, entry_type, ref_id)
      DO UPDATE SET embedding = EXCLUDED.embedding`,
     [projectId, entryType, refId, lit],
@@ -412,33 +424,69 @@ export async function searchChunks(
   queryVector: number[],
   topK: number,
   languageFilter?: string,
+  pathExact?: string,
 ): Promise<ChunkSearchRow[]> {
   const sql = getDb();
   const lit = vectorLiteral(queryVector);
+  const cast = embeddingSqlCast();
+
+  if (languageFilter && pathExact) {
+    const rows = await sql.unsafe(
+      `SELECT c.content, c.name, c.chunk_type, c.line_start, c.line_end, f.path, f.language,
+              f.id AS file_id, f.summary AS file_summary,
+              ce.embedding <=> $1${cast} AS distance
+       FROM chunk_embeddings ce
+       INNER JOIN file_chunks c ON c.id = ce.chunk_id
+       INNER JOIN file_index f ON f.id = c.file_id
+       WHERE c.project_id = $2 AND f.language = $3 AND f.path = $4
+       ORDER BY ce.embedding <=> $1${cast} ASC
+       LIMIT $5`,
+      [lit, projectId, languageFilter, pathExact, topK],
+    );
+    return rows as unknown as ChunkSearchRow[];
+  }
+
   if (languageFilter) {
     const rows = await sql.unsafe(
       `SELECT c.content, c.name, c.chunk_type, c.line_start, c.line_end, f.path, f.language,
               f.id AS file_id, f.summary AS file_summary,
-              ce.embedding <=> $1::vector AS distance
+              ce.embedding <=> $1${cast} AS distance
        FROM chunk_embeddings ce
        INNER JOIN file_chunks c ON c.id = ce.chunk_id
        INNER JOIN file_index f ON f.id = c.file_id
        WHERE c.project_id = $2 AND f.language = $3
-       ORDER BY ce.embedding <=> $1::vector ASC
+       ORDER BY ce.embedding <=> $1${cast} ASC
        LIMIT $4`,
       [lit, projectId, languageFilter, topK],
     );
     return rows as unknown as ChunkSearchRow[];
   }
+
+  if (pathExact) {
+    const rows = await sql.unsafe(
+      `SELECT c.content, c.name, c.chunk_type, c.line_start, c.line_end, f.path, f.language,
+              f.id AS file_id, f.summary AS file_summary,
+              ce.embedding <=> $1${cast} AS distance
+       FROM chunk_embeddings ce
+       INNER JOIN file_chunks c ON c.id = ce.chunk_id
+       INNER JOIN file_index f ON f.id = c.file_id
+       WHERE c.project_id = $2 AND f.path = $3
+       ORDER BY ce.embedding <=> $1${cast} ASC
+       LIMIT $4`,
+      [lit, projectId, pathExact, topK],
+    );
+    return rows as unknown as ChunkSearchRow[];
+  }
+
   const rows = await sql.unsafe(
     `SELECT c.content, c.name, c.chunk_type, c.line_start, c.line_end, f.path, f.language,
             f.id AS file_id, f.summary AS file_summary,
-            ce.embedding <=> $1::vector AS distance
+            ce.embedding <=> $1${cast} AS distance
      FROM chunk_embeddings ce
      INNER JOIN file_chunks c ON c.id = ce.chunk_id
      INNER JOIN file_index f ON f.id = c.file_id
      WHERE c.project_id = $2
-     ORDER BY ce.embedding <=> $1::vector ASC
+     ORDER BY ce.embedding <=> $1${cast} ASC
      LIMIT $3`,
     [lit, projectId, topK],
   );
@@ -452,15 +500,133 @@ export async function searchGitEmbeddings(
 ): Promise<unknown[]> {
   const sql = getDb();
   const lit = vectorLiteral(queryVector);
+  const cast = embeddingSqlCast();
   const rows = await sql.unsafe(
-    `SELECT entry_id, entry_type, ref_id, embedding <=> $1::vector AS distance
+    `SELECT entry_id, entry_type, ref_id, embedding <=> $1${cast} AS distance
      FROM git_embeddings
      WHERE project_id = $2
-     ORDER BY embedding <=> $1::vector ASC
+     ORDER BY embedding <=> $1${cast} ASC
      LIMIT $3`,
     [lit, projectId, limit],
   );
   return [...rows];
+}
+
+export type ResolveIndexedDocumentPathResult =
+  | { status: "ok"; path: string }
+  | { status: "missing" }
+  | { status: "ambiguous"; paths: string[] };
+
+export async function resolveIndexedDocumentPath(
+  projectId: string,
+  relPathInput: string,
+): Promise<ResolveIndexedDocumentPathResult> {
+  const norm = relPathInput.replaceAll("\\", "/").replace(/^\.\//, "");
+  const sql = getDb();
+
+  const exact = await sql`
+    SELECT path FROM file_index
+    WHERE project_id = ${projectId}
+      AND path = ${norm}
+      AND (
+        LOWER(path) LIKE '%.pdf'
+        OR LOWER(path) LIKE '%.docx'
+        OR LOWER(path) LIKE '%.pptx'
+      )
+    LIMIT 2
+  `;
+  if (exact.length === 1) {
+    return { status: "ok", path: String((exact[0] as { path: string }).path) };
+  }
+
+  const ci = await sql`
+    SELECT path FROM file_index
+    WHERE project_id = ${projectId}
+      AND LOWER(path) = LOWER(${norm})
+      AND (
+        LOWER(path) LIKE '%.pdf'
+        OR LOWER(path) LIKE '%.docx'
+        OR LOWER(path) LIKE '%.pptx'
+      )
+    LIMIT 3
+  `;
+  if (ci.length === 1) {
+    return { status: "ok", path: String((ci[0] as { path: string }).path) };
+  }
+  if (ci.length > 1) {
+    return {
+      status: "ambiguous",
+      paths: ci.map((r) => String((r as { path: string }).path)),
+    };
+  }
+
+  const base = path.basename(norm);
+  const likeRows = await sql`
+    SELECT path FROM file_index
+    WHERE project_id = ${projectId}
+      AND (
+        LOWER(path) LIKE '%.pdf'
+        OR LOWER(path) LIKE '%.docx'
+        OR LOWER(path) LIKE '%.pptx'
+      )
+      AND (path = ${base} OR path LIKE ${"%/" + base})
+    ORDER BY path
+  `;
+  if (likeRows.length === 1) {
+    return { status: "ok", path: String((likeRows[0] as { path: string }).path) };
+  }
+  if (likeRows.length > 1) {
+    return {
+      status: "ambiguous",
+      paths: likeRows.map((r) => String((r as { path: string }).path)),
+    };
+  }
+
+  return { status: "missing" };
+}
+
+export interface IndexedDocumentChunkRow {
+  chunk_index: number;
+  name: string | null;
+  chunk_type: string | null;
+  content: string;
+  line_start: number | null;
+  line_end: number | null;
+}
+
+export async function listIndexedDocumentChunks(
+  projectId: string,
+  filePath: string,
+  opts?: { chunkOrdinalStart?: number; chunkOrdinalEnd?: number },
+): Promise<IndexedDocumentChunkRow[]> {
+  const sql = getDb();
+  const startOrd = opts?.chunkOrdinalStart ?? 1;
+  const endOrd = opts?.chunkOrdinalEnd ?? startOrd + 149;
+  const idxStart = Math.max(0, Math.floor(startOrd) - 1);
+  const idxEnd = Math.max(idxStart, Math.floor(endOrd) - 1);
+
+  const rows = await sql`
+    SELECT fc.chunk_index, fc.name, fc.chunk_type, fc.content, fc.line_start, fc.line_end
+    FROM file_chunks fc
+    INNER JOIN file_index f ON f.id = fc.file_id
+    WHERE fc.project_id = ${projectId}
+      AND f.path = ${filePath}
+      AND fc.chunk_index >= ${idxStart}
+      AND fc.chunk_index <= ${idxEnd}
+    ORDER BY fc.chunk_index ASC
+  `;
+
+  return rows.map((r) => {
+    const row = r as Record<string, unknown>;
+    return {
+      chunk_index: Number(row.chunk_index),
+      name: row.name == null ? null : String(row.name),
+      chunk_type: row.chunk_type == null ? null : String(row.chunk_type),
+      content: String(row.content),
+      line_start: row.line_start == null ? null : Number(row.line_start),
+      line_end: row.line_end == null ? null : Number(row.line_end),
+    };
+  });
 }
 
 /** Files whose `exports` array overlaps any of the given keywords (Postgres `&&`). */

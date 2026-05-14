@@ -3,6 +3,9 @@ import path from "node:path";
 import { Project, SyntaxKind, type SourceFile } from "ts-morph";
 
 import { config } from "@/config";
+import { isDocumentFilePath } from "@/indexer/doc-paths";
+import { parseDocx, parsePdf, parsePptx } from "./parsers/index.js";
+import type { ParsedDocBlock } from "./parsers/types.js";
 import { countTokens } from "@/utils/tokens";
 
 export interface Chunk {
@@ -311,4 +314,72 @@ export function chunkFile(absPath: string, relPath: string): ChunkerResult {
   }
 
   return { language, chunks, metadata };
+}
+
+export function buildDocumentResult(
+  blocks: ParsedDocBlock[],
+  relPath: string,
+  semanticKind: "page" | "section" | "slide",
+): ChunkerResult {
+  const chunks: Chunk[] = [];
+  const tags = new Set<string>();
+  for (const seg of pathSegmentTags(relPath)) tags.add(seg);
+  addPathPatternTags(relPath, tags);
+  const metadata: ChunkerResult["metadata"] = { exports: [], imports: [], tags: [...tags].sort() };
+
+  for (const block of blocks) {
+    const body = block.content.trim();
+    if (!body) continue;
+    const name = block.name;
+    const lineStart = block.line_start;
+    const lineEnd = block.line_end;
+    const tokens = countTokens(body);
+
+    if (tokens >= config.chunkMinTokens && tokens <= config.chunkMaxTokens * 3) {
+      chunks.push({
+        chunk_type: semanticKind,
+        name,
+        content: body,
+        line_start: lineStart,
+        line_end: lineEnd,
+        token_count: tokens,
+      });
+    } else if (tokens > config.chunkMaxTokens * 3) {
+      pushLineChunks(chunks, body, lineStart, semanticKind, name);
+    } else {
+      chunks.push({
+        chunk_type: semanticKind,
+        name,
+        content: body,
+        line_start: lineStart,
+        line_end: lineEnd,
+        token_count: Math.max(1, tokens),
+      });
+    }
+  }
+
+  const language = languageFromPath(relPath);
+  return { language, chunks, metadata };
+}
+
+export async function chunkFileAsync(absPath: string, relPath: string): Promise<ChunkerResult> {
+  if (!isDocumentFilePath(relPath)) {
+    return chunkFile(absPath, relPath);
+  }
+
+  const ext = path.extname(relPath).toLowerCase();
+  if (ext === ".pdf") {
+    const blocks = await parsePdf(absPath);
+    return buildDocumentResult(blocks, relPath, "page");
+  }
+  if (ext === ".docx") {
+    const blocks = await parseDocx(absPath);
+    return buildDocumentResult(blocks, relPath, "section");
+  }
+  if (ext === ".pptx") {
+    const blocks = await parsePptx(absPath);
+    return buildDocumentResult(blocks, relPath, "slide");
+  }
+
+  return chunkFile(absPath, relPath);
 }

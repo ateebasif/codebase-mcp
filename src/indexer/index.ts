@@ -22,11 +22,13 @@ import {
 } from "@/db/registry";
 import { getEmbedder } from "@/embedder/factory";
 import { indexGitHistory } from "@/git/indexer";
-import { buildChunkEmbedContent, chunkFile } from "@/indexer/chunker";
+import { chunkFileAsync } from "@/indexer/chunker";
+import { buildFileChunkInserts } from "@/indexer/embed-rows";
+import { isDocumentFilePath } from "@/indexer/doc-paths";
 import { embedInBatches } from "@/indexer/embedder";
 import { isUsableProjectSummary, summarizeFile, summarizeProject } from "@/indexer/summarizer";
 import { walkProject } from "@/indexer/walker";
-import { sha256 } from "@/utils/hash";
+import { sha256, sha256Buffer } from "@/utils/hash";
 import { logger } from "@/utils/logger";
 
 function samplePathScore(rel: string): number {
@@ -101,6 +103,14 @@ async function indexProjectUnlocked(project: ProjectRecord, full = false): Promi
   const embedder = getEmbedder(p.embed_provider);
   const files = walkProject(p.source_path);
   const sourcePaths = files.map((file) => file.relPath);
+  if (config.indexProgressLog) {
+    logger.info("index.start", {
+      project: p.id,
+      full,
+      source_path: p.source_path,
+      fileCount: files.length,
+    });
+  }
   const existingFiles = new Map(
     (await listFileHashesForProject(p.id)).map((file) => [file.path, file])
   );
@@ -141,28 +151,32 @@ async function indexProjectUnlocked(project: ProjectRecord, full = false): Promi
   for (const file of files) {
     try {
       const raw = fs.readFileSync(file.absPath);
-      if (isLikelyBinaryBuffer(raw)) {
+      const isDoc = isDocumentFilePath(file.relPath);
+
+      if (!isDoc && isLikelyBinaryBuffer(raw)) {
         await deleteFileFromProject(p.id, file.relPath);
         logger.warn("index.skip_binary", { project: p.id, path: file.relPath });
         continue;
       }
-      const content = raw.toString("utf8");
-      const hash = sha256(content);
+
+      const contentUtf8 = raw.toString("utf8");
+      const hash = isDoc ? sha256Buffer(raw) : sha256(contentUtf8);
       const prevFile = existingFiles.get(file.relPath);
       const prevHash = prevFile?.hash ?? null;
       if (!full && prevHash === hash) continue;
 
-      const { language, chunks, metadata } = chunkFile(
-        file.absPath,
-        file.relPath,
-      );
+      const { language, chunks, metadata } = await chunkFileAsync(file.absPath, file.relPath);
       if (chunks.length === 0) {
         await deleteFileFromProject(p.id, file.relPath);
         continue;
       }
 
+      const summarizeSource = isDoc
+        ? chunks.map((c) => c.content).join("\n\n").slice(0, 12_000)
+        : contentUtf8;
+
       const fileSummary =
-        (await summarizeFile(file.relPath, content, metadata.exports, embedder)) ??
+        (await summarizeFile(file.relPath, summarizeSource, metadata.exports, embedder)) ??
         prevFile?.summary ??
         null;
 
@@ -180,28 +194,15 @@ async function indexProjectUnlocked(project: ProjectRecord, full = false): Promi
         },
       );
 
-      const rowsForDb = chunks.map((chunk, idx) => {
-        const embedText = buildChunkEmbedContent({
+      const rowsForDb = buildFileChunkInserts(
+        {
           projectName: headProject.name,
           projectSummary: headProject.summary ?? null,
           relPath: file.relPath,
           fileSummary,
-          chunk_type: chunk.chunk_type,
-          name: chunk.name,
-          line_start: chunk.line_start,
-          line_end: chunk.line_end,
-          body: chunk.content,
-        });
-        return {
-          chunk_index: idx,
-          chunk_type: chunk.chunk_type,
-          name: chunk.name,
-          content: embedText,
-          line_start: chunk.line_start,
-          line_end: chunk.line_end,
-          token_count: chunk.token_count,
-        };
-      });
+        },
+        chunks,
+      );
 
       const chunkIds = await replaceFileChunks(p.id, fileId, rowsForDb);
 
@@ -209,12 +210,33 @@ async function indexProjectUnlocked(project: ProjectRecord, full = false): Promi
         embedder,
         rowsForDb.map((c) => c.content),
       );
+      for (let i = 0; i < vectors.length; i++) {
+        const v = vectors[i];
+        if (!v || v.length !== config.embedDims) {
+          throw new Error(
+            `Embedding dimension mismatch for ${file.relPath}: got ${v?.length ?? 0}, expected ${config.embedDims}`,
+          );
+        }
+      }
       await insertChunkEmbeddings(
-        chunkIds.map((chunkId, i) => ({ chunkId, embedding: vectors[i] }))
+        chunkIds.map((chunkId, i) => ({ chunkId, embedding: vectors[i]! })),
       );
 
       indexedFiles += 1;
-      indexedChunks += chunks.length;
+      indexedChunks += rowsForDb.length;
+      if (config.indexProgressLog) {
+        const embedBatches = Math.ceil(rowsForDb.length / Math.max(1, config.embedBatchSize));
+        logger.info("index.file", {
+          project: p.id,
+          path: file.relPath,
+          logicalChunks: chunks.length,
+          embedRows: rowsForDb.length,
+          embedBatches,
+          indexedFiles,
+          indexedChunksRunning: indexedChunks,
+          filesTotal: files.length,
+        });
+      }
     } catch (error) {
       logger.warn("index.file_failed", {
         project: p.id,
@@ -225,6 +247,13 @@ async function indexProjectUnlocked(project: ProjectRecord, full = false): Promi
   }
 
   try {
+    if (config.indexProgressLog) {
+      logger.info("index.git_phase", {
+        project: p.id,
+        git_available: p.git_available,
+        git_repo_root: p.git_repo_root ?? null,
+      });
+    }
     await indexGitHistory(p);
   } catch (error) {
     logger.warn("index.git_failed", {

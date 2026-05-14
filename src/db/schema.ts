@@ -1,5 +1,11 @@
 import { config } from "@/config";
 import { getDb } from "@/db/client";
+import {
+  canCreateIvfflatIndex,
+  embeddingColumnSqlType,
+  ivfflatCosineOpclass,
+} from "@/db/embedding-pg-type";
+import { logger } from "@/utils/logger";
 
 function assertEmbedDims(): number {
   const d = Math.floor(Number(config.embedDims));
@@ -11,18 +17,22 @@ function assertEmbedDims(): number {
 
 export async function initSchema(): Promise<void> {
   const sql = getDb();
-  const dims = assertEmbedDims();
+  await sql.begin(async (tx) => {
+    await tx.unsafe("SET LOCAL client_min_messages TO WARNING");
+    const dims = assertEmbedDims();
+    const colType = embeddingColumnSqlType(dims);
+    const typeSql = colType === "halfvec" ? `halfvec(${dims})` : `vector(${dims})`;
 
-  await sql`CREATE EXTENSION IF NOT EXISTS vector`;
+    await tx`CREATE EXTENSION IF NOT EXISTS vector`;
 
-  await sql`
+    await tx`
     CREATE TABLE IF NOT EXISTS projects (
       id               TEXT PRIMARY KEY,
       name             TEXT NOT NULL,
       source_path      TEXT NOT NULL,
       embed_provider   TEXT NOT NULL DEFAULT 'ollama',
-      embed_model      TEXT NOT NULL DEFAULT 'nomic-embed-text',
-      embed_dims       INTEGER NOT NULL DEFAULT 768,
+      embed_model      TEXT NOT NULL DEFAULT 'qwen3-embedding:4b',
+      embed_dims       INTEGER NOT NULL DEFAULT 2560,
       git_available    BOOLEAN DEFAULT FALSE,
       git_repo_root    TEXT,
       summary          TEXT,
@@ -33,7 +43,7 @@ export async function initSchema(): Promise<void> {
     )
   `;
 
-  await sql`
+    await tx`
     CREATE TABLE IF NOT EXISTS file_index (
       id               SERIAL PRIMARY KEY,
       project_id       TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -50,7 +60,7 @@ export async function initSchema(): Promise<void> {
     )
   `;
 
-  await sql`
+    await tx`
     CREATE TABLE IF NOT EXISTS file_chunks (
       id           SERIAL PRIMARY KEY,
       project_id   TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -65,7 +75,7 @@ export async function initSchema(): Promise<void> {
     )
   `;
 
-  await sql`
+    await tx`
     CREATE TABLE IF NOT EXISTS git_commits (
       id            SERIAL PRIMARY KEY,
       project_id    TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -79,7 +89,7 @@ export async function initSchema(): Promise<void> {
     )
   `;
 
-  await sql`
+    await tx`
     CREATE TABLE IF NOT EXISTS git_commit_files (
       id           SERIAL PRIMARY KEY,
       commit_id    INTEGER NOT NULL REFERENCES git_commits(id) ON DELETE CASCADE,
@@ -88,7 +98,7 @@ export async function initSchema(): Promise<void> {
     )
   `;
 
-  await sql`
+    await tx`
     CREATE TABLE IF NOT EXISTS git_diffs (
       id            SERIAL PRIMARY KEY,
       commit_id     INTEGER NOT NULL REFERENCES git_commits(id) ON DELETE CASCADE,
@@ -97,46 +107,54 @@ export async function initSchema(): Promise<void> {
     )
   `;
 
-  await sql.unsafe(`
+    await tx.unsafe(`
     CREATE TABLE IF NOT EXISTS chunk_embeddings (
       chunk_id INTEGER PRIMARY KEY REFERENCES file_chunks(id) ON DELETE CASCADE,
-      embedding vector(${dims})
+      embedding ${typeSql}
     )
   `);
 
-  await sql.unsafe(`
+    await tx.unsafe(`
     CREATE TABLE IF NOT EXISTS git_embeddings (
       entry_id SERIAL PRIMARY KEY,
       project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
       entry_type TEXT NOT NULL,
       ref_id INTEGER NOT NULL,
-      embedding vector(${dims})
+      embedding ${typeSql}
     )
   `);
 
-  await sql`
+    await tx`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_git_embeddings_unique
     ON git_embeddings(project_id, entry_type, ref_id)
   `;
 
-  await sql.unsafe(`
-    CREATE INDEX IF NOT EXISTS idx_chunk_embeddings_vector
-    ON chunk_embeddings
-    USING ivfflat (embedding vector_cosine_ops)
-    WITH (lists = 100)
-  `);
+    if (canCreateIvfflatIndex(colType, dims)) {
+      const opc = ivfflatCosineOpclass(colType);
+      await tx.unsafe(`
+      CREATE INDEX IF NOT EXISTS idx_chunk_embeddings_vector
+      ON chunk_embeddings
+      USING ivfflat (embedding ${opc})
+      WITH (lists = 100)
+    `);
+      await tx.unsafe(`
+      CREATE INDEX IF NOT EXISTS idx_git_embeddings_vector
+      ON git_embeddings
+      USING ivfflat (embedding ${opc})
+      WITH (lists = 100)
+    `);
+    } else {
+      logger.warn(
+        "pgvector IVFFlat cosine index skipped — similarity search will use sequential scans until you lower EMBED_DIMS or wipe and recreate with a supported width",
+        { embedDims: dims, columnType: colType },
+      );
+    }
 
-  await sql.unsafe(`
-    CREATE INDEX IF NOT EXISTS idx_git_embeddings_vector
-    ON git_embeddings
-    USING ivfflat (embedding vector_cosine_ops)
-    WITH (lists = 100)
-  `);
-
-  await sql`CREATE INDEX IF NOT EXISTS idx_file_index_project ON file_index(project_id)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_file_index_project_path ON file_index(project_id, path)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_file_index_exports ON file_index USING GIN (exports)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_file_chunks_project ON file_chunks(project_id)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_file_chunks_file ON file_chunks(file_id)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_git_commits_project ON git_commits(project_id)`;
+    await tx`CREATE INDEX IF NOT EXISTS idx_file_index_project ON file_index(project_id)`;
+    await tx`CREATE INDEX IF NOT EXISTS idx_file_index_project_path ON file_index(project_id, path)`;
+    await tx`CREATE INDEX IF NOT EXISTS idx_file_index_exports ON file_index USING GIN (exports)`;
+    await tx`CREATE INDEX IF NOT EXISTS idx_file_chunks_project ON file_chunks(project_id)`;
+    await tx`CREATE INDEX IF NOT EXISTS idx_file_chunks_file ON file_chunks(file_id)`;
+    await tx`CREATE INDEX IF NOT EXISTS idx_git_commits_project ON git_commits(project_id)`;
+  });
 }

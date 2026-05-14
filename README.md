@@ -1,6 +1,6 @@
 # codebase-mcp
 
-**Local RAG for your own repositories** — a small [Model Context Protocol](https://modelcontextprotocol.io) server that indexes code into **PostgreSQL + pgvector**, then answers natural-language questions with **semantic search**, file reads, grep-style search, and optional **git history** tools.
+**Local RAG for your own repositories** — a small [Model Context Protocol](https://modelcontextprotocol.io) server that indexes **source code** and **office documents** (PDF, DOCX, PPTX) into **PostgreSQL + pgvector**, then answers natural-language questions with **semantic search**, file reads, grep-style search, and optional **git history** tools.
 
 Think of it as _your_ codebase-aware assistant backend: you run it on your machine, point it at project folders, and connect **Cursor**, **Claude Desktop**, or any MCP client over **HTTP + SSE**.
 
@@ -12,7 +12,7 @@ Think of it as _your_ codebase-aware assistant backend: you run it on your machi
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **[Bun](https://bun.sh/)**                      | Runtime and package manager for this project.                                                                                                                                               |
 | **Docker**                                      | Runs PostgreSQL 16 with the **pgvector** extension (`docker-compose.yml`).                                                                                                                  |
-| **[Ollama](https://ollama.com/)** (recommended) | **Embeddings** use the Ollama embed API by default (`nomic-embed-text`, 768 dims). Pull the model: `ollama pull nomic-embed-text`                                                           |
+| **[Ollama](https://ollama.com/)** (recommended) | **Embeddings** use the Ollama embed API by default (see `.env.example`: **`qwen3-embedding:4b`** at **2560** dims). Pull: `ollama pull qwen3-embedding:4b`. For a lighter setup you can switch to **`nomic-embed-text`** + **`EMBED_DIMS=768`** (commented block in `.env.example`). |
 | **Optional: chat model in Ollama**              | Only if `SUMMARY_ENABLED=true` in `.env` — file + project summaries call `/api/generate`. Example: `ollama pull llama3.2` (use the exact name from `ollama list`, often `llama3.2:latest`). |
 
 **Note:** `EMBED_PROVIDER=openai` / `gemini` exist in config, but those embedders are **not implemented** in this repo yet. For day-to-day use, stay on **Ollama**.
@@ -66,13 +66,15 @@ Claude Desktop speaks MCP over stdio by default. This server exposes MCP over **
 
 More detail and Cursor examples: **[USER_GUIDE.md](USER_GUIDE.md)**.
 
-First-time **Ollama** setup:
+First-time **Ollama** setup (match **`.env`** — defaults in `.env.example` use Qwen):
 
 ```bash
-ollama pull nomic-embed-text
+ollama pull qwen3-embedding:4b
 # If you enable summaries in .env:
 ollama pull llama3.2
 ```
+
+If you use **`nomic-embed-text`** instead, run `ollama pull nomic-embed-text` and set **`EMBED_MODEL`** / **`EMBED_DIMS`** to the commented values in `.env.example`.
 
 ---
 
@@ -125,9 +127,13 @@ Copy **[.env.example](.env.example)** to `.env`. Important variables:
 | `DATABASE_URL`               | Postgres connection. Default matches Docker: `postgres://codebase:codebase@localhost:5433/codebase_mcp` |
 | `PORT`                       | HTTP port for the MCP server (default `3333`). SSE path is `/sse`.                                      |
 | `OLLAMA_URL`                 | Ollama base URL (default `http://localhost:11434`).                                                     |
-| `EMBED_MODEL` / `EMBED_DIMS` | Must stay consistent (default `nomic-embed-text` + `768`).                                              |
+| `EMBED_MODEL` / `EMBED_DIMS` | Must match what Ollama returns for that model (defaults in `.env.example`: `qwen3-embedding:4b` + `2560`). Changing dims after indexing requires a **reindex** (or wipe) so vectors match the DB column. |
+| `EMBED_BATCH_SIZE`           | How many texts are embedded per Ollama request (default `20`). Raising it can speed indexing if your machine has headroom. |
+| `EMBED_MAX_INPUT_TOKENS`     | Max tokens for the string sent to the embedder; oversized chunk bodies are split into multiple rows.   |
+| `MAX_FILE_SIZE_KB` / `MAX_DOC_FILE_SIZE_KB` | Caps during the file walk: normal sources vs **PDF / DOCX / PPTX** (larger default for docs). |
 | `SUMMARY_ENABLED`            | `true` = Ollama generates short file + project summaries at index time (slower, richer context).        |
 | `SUMMARY_MODEL`              | Chat model for summaries — must match a name from `ollama list` (e.g. `llama3.2:latest`).               |
+| `INDEX_PROGRESS_LOG`         | `true` = per-file / git progress lines in server logs during long indexes (debugging).                 |
 
 Full comments live in `.env.example`.
 
@@ -143,7 +149,8 @@ Full comments live in `.env.example`.
 | `bun run db:wipe`                       | Truncate app data in Postgres (needs `--yes` or `WIPE_DB_CONFIRM=yes`). |
 | `bun run build`                         | Bundle to `dist/` for Bun.                                              |
 | `bun run typecheck` / `lint`            | TypeScript + ESLint.                                                    |
-| `bun run verify:indexing`               | Optional smoke test (index + retrieval checks).                         |
+| `bun run verify:indexing`               | Optional smoke test (index + retrieval + summary staleness).          |
+| `bun run verify:document-retrieval`     | Smoke test for indexed **PDF/DOCX/PPTX** paths and `read_file` behavior. |
 
 ---
 
@@ -155,6 +162,8 @@ Full comments live in `.env.example`.
 | RAG / search | `ask_codebase`, `reindex`, `search_files`, `get_project_tree`, `read_file`  |
 | Git          | `git_log`, `git_file_history`, `git_show_diff`                              |
 
+`read_file` reads **live disk** text for normal source files; for indexed **PDF / DOCX / PPTX** it returns **stored chunks** from the database (see [USER_GUIDE.md](USER_GUIDE.md)).
+
 After `register_project`, that project becomes the **active** project unless you switch with `set_active_project`. Many tools accept an optional `project` argument.
 
 ---
@@ -162,8 +171,11 @@ After `register_project`, that project becomes the **active** project unless you
 ## How indexing works (short)
 
 - Files are walked (with ignore rules in [`src/config.ts`](src/config.ts)), **chunked** (TypeScript-aware where possible), and **embedded** into pgvector.
+- **Office documents** (`.pdf`, `.docx`, `.pptx`) are text-extracted, chunked, and stored like other indexed content; `read_file` on those paths returns **stored chunks** from the DB (see [`USER_GUIDE.md`](USER_GUIDE.md) — About `read_file`).
 - Chunks store a **context header** (project, file, symbol, line range) in the text that gets embedded, which improves retrieval quality.
+- **`ask_codebase`** retrieval favors **implementation** hits for “how is X implemented?” style questions and can bias toward a **named file** when your query mentions a path or filename (e.g. questions about `USER_GUIDE.md`).
 - Optional **summaries** enrich project and file metadata when `SUMMARY_ENABLED=true`.
+- High-dimensional embeddings (e.g. **2560**) are stored as **`halfvec`** in Postgres when supported so **IVFFlat** cosine indexes remain valid; see [`src/db/embedding-pg-type.ts`](src/db/embedding-pg-type.ts).
 
 More detail: **[indexing-shipped-prd.md](indexing-shipped-prd.md)** (as-built behavior and limitations).
 

@@ -7,6 +7,7 @@ import path from "node:path";
 
 import { closeDb, getDb } from "@/db/client";
 import { getProjectByIdOrName, removeProject, updateProjectGitMeta, upsertProject } from "@/db/registry";
+import { initSchema } from "@/db/schema";
 import { checkGitAvailability } from "@/git/detect";
 import { indexProject } from "@/indexer/index";
 import { retrieve } from "@/retriever/index";
@@ -18,6 +19,8 @@ const PROJECT_NAME = "Rag MCP Verify";
 
 async function main() {
   const root = path.resolve(process.argv[2] ?? process.cwd());
+
+  await initSchema();
 
   const existing = await getProjectByIdOrName(PROJECT_ID);
   if (existing) {

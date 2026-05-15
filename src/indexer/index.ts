@@ -27,6 +27,7 @@ import { buildFileChunkInserts } from "@/indexer/embed-rows";
 import { isDocumentFilePath } from "@/indexer/doc-paths";
 import { embedInBatches } from "@/indexer/embedder";
 import { isUsableProjectSummary, summarizeFile, summarizeProject } from "@/indexer/summarizer";
+import { indexNotionProject, isNotionProject } from "@/indexer/notion/indexer";
 import { walkProject } from "@/indexer/walker";
 import { sha256, sha256Buffer } from "@/utils/hash";
 import { logger } from "@/utils/logger";
@@ -98,6 +99,13 @@ async function indexProjectUnlocked(project: ProjectRecord, full = false): Promi
     await wipeProjectIndex(p.id);
     await updateProjectEmbedDims(p.id, config.embedDims);
     p = { ...p, embed_dims: config.embedDims };
+  }
+
+  if (isNotionProject(p)) {
+    const { indexedFiles, indexedChunks } = await indexNotionProject(p, full);
+    await updateProjectIndexTimestamp(p.id);
+    logger.info("Index complete", { project: p.id, indexedFiles, indexedChunks });
+    return;
   }
 
   const embedder = getEmbedder(p.embed_provider);

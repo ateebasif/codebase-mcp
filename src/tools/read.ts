@@ -6,8 +6,10 @@ import {
   getProjectByIdOrName,
   listIndexedDocumentChunks,
   resolveIndexedDocumentPath,
+  resolveIndexedNotionPath,
 } from "@/db/registry";
 import { isDocumentFilePath } from "@/indexer/doc-paths";
+import { isNotionProject } from "@/indexer/notion/project";
 import type { ProjectSession } from "@/state/session";
 
 const DOC_CHUNK_WINDOW_DEFAULT = 150;
@@ -83,6 +85,52 @@ export function registerReadTool(server: any, session: ProjectSession) {
               {
                 type: "text",
                 text: `No indexed chunks for document ${resolved.path} in range [${start}, ${end}] (1-based chunk ordinals).`,
+              },
+            ],
+          };
+        }
+
+        const parts = chunks.map((c) => {
+          const label = c.name?.trim() ? c.name : `chunk_index=${c.chunk_index}`;
+          return `--- ${label} (ordinal ${c.chunk_index + 1}) ---\n${c.content}`;
+        });
+        return { content: [{ type: "text", text: parts.join("\n\n") }] };
+      }
+
+      if (isNotionProject(record)) {
+        const resolved = await resolveIndexedNotionPath(record.id, relPath);
+        if (resolved.status === "ambiguous") {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `Ambiguous Notion path. Matches:\n${resolved.paths.join("\n")}\nPass notion::<page_uuid> or a unique breadcrumb substring.`,
+              },
+            ],
+          };
+        }
+        if (resolved.status === "missing") {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `Notion page not found in index for path "${relPath}". Use ask_codebase to locate notion::<pageId>, then reindex if needed.`,
+              },
+            ],
+          };
+        }
+
+        const { start, end } = clampDocChunkRange(line_start, line_end);
+        const chunks = await listIndexedDocumentChunks(record.id, resolved.path, {
+          chunkOrdinalStart: start,
+          chunkOrdinalEnd: end,
+        });
+        if (chunks.length === 0) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `No indexed chunks for Notion page ${resolved.path} in range [${start}, ${end}] (1-based chunk ordinals).`,
               },
             ],
           };

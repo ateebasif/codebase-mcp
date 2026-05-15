@@ -3,7 +3,7 @@
 This guide shows how to:
 
 - run Postgres (pgvector) and start the MCP server
-- register codebases for indexing
+- register **filesystem codebases** or **Notion hub pages** for indexing
 - list projects and query indexed **code and documents**
 - connect this server to **Claude Desktop** or Cursor over SSE
 
@@ -20,8 +20,8 @@ Copy `.env.example` to `.env` and adjust as needed. Important variables:
 - **`EMBED_MODEL`** / **`EMBED_DIMS`** — must match what Ollama returns for that model (defaults in `.env.example`: **2560** for `qwen3-embedding:4b`, **768** for `nomic-embed-text`). If you change dims after a project is indexed, the server will **re-embed** that project’s index to match.
 - **`EMBED_BATCH_SIZE`** — texts embedded per Ollama request (default **20**). Increase modestly (e.g. **50**) if you want faster indexing and your GPU/RAM allows larger batches.
 - **`MAX_DOC_FILE_SIZE_KB`** — separate size cap for **PDF / DOCX / PPTX** during the walk (larger than normal source files).
-
-All project metadata, file index, chunks, and vectors live in **one PostgreSQL database** — there is no per-project SQLite file anymore. In addition to source and text files, **`.pdf`**, **`.docx`**, and **`.pptx`** under the repo are indexed as document chunks (subject to ignore rules in `src/config.ts`).
+- **`NOTION_API_KEY`** — required only if you register a **Notion** hub page (`notion_page_id` or `path`: `notion::…`). See **§3 — Notion projects** below.
+- **`NOTION_FETCH_DELAY_MS`**, **`NOTION_TIMEOUT_MS`**, **`NOTION_DEBUG_BLOCKS`** — optional tuning for Notion discovery (defaults and behavior are documented in **§3** and `.env.example`). — there is no per-project SQLite file anymore. In addition to source and text files, **`.pdf`**, **`.docx`**, and **`.pptx`** under the repo are indexed as document chunks (subject to ignore rules in `src/config.ts`).
 
 ## 2) Start the server
 
@@ -53,7 +53,7 @@ Including but not limited to:
 
 ### About `read_file`
 
-The **`read_file`** MCP tool loads text from the active project. For normal source files (for example `.ts`, `.md` that are not binary documents), it reads **live from disk** and can return a line range. For indexed office documents (`.pdf`, `.docx`, `.pptx`), it resolves the path in the database and returns **stored chunks** from the index (see `listIndexedDocumentChunks` in `src/db/queries.ts` and the handler in `src/tools/read.ts`). Chunk windows and limits are described in that tool’s implementation.
+The **`read_file`** MCP tool loads text from the active project. For normal source files (for example `.ts`, `.md` that are not binary documents), it reads **live from disk** and can return a line range. For indexed office documents (`.pdf`, `.docx`, `.pptx`), it resolves the path in the database and returns **stored chunks** from the index (see `listIndexedDocumentChunks` in `src/db/queries.ts` and the handler in `src/tools/read.ts`). For **Notion-backed** projects, `read_file` also serves **indexed Notion pages** by `notion::<page_uuid>` or a unique breadcrumb substring—never live disk. Chunk windows and limits are described in that tool’s implementation.
 
 ## 3) Add a project for indexing
 
@@ -66,25 +66,25 @@ Use the **`register_project`** tool from your MCP client (Cursor or Claude Deskt
 **macOS or Linux — use the terminal**
 
 1. Open Terminal (or your integrated terminal in the editor).
-2. Change into the project folder:  
+2. Change into the project folder:
    `cd /path/to/your/repo`
-3. Print the current directory:  
+3. Print the current directory:
    `pwd`
 4. Copy the full line of output (e.g. `/Users/you/projects/my-api`) and use that exact string as **`path`**.
 
 **Windows — PowerShell**
 
-1. `cd` into your repo root, e.g.  
+1. `cd` into your repo root, e.g.
    `cd C:\Users\you\projects\my-api`
-2. Run:  
-   `(Get-Location).Path`  
+2. Run:
+   `(Get-Location).Path`
 3. Copy the printed path and use it as **`path`**.
 
 **Windows — Command Prompt**
 
 1. `cd` into your repo root.
-2. Run:  
-   `echo %CD%`  
+2. Run:
+   `echo %CD%`
 3. Copy the result for **`path`**.
 
 If the path contains **spaces** (e.g. `.../Personal Projects/my-app`), that is fine: pass the **whole** path as one string. In chat you can wrap it in backticks or quotes so the assistant does not split it.
@@ -97,11 +97,11 @@ In **Cursor** or **Claude Desktop**, once **codebase-mcp** is connected and **`b
 
 **What to include in your message**
 
-| Idea | What to tell the assistant |
-| ---- | --------------------------- |
-| Human-readable label | A **`name`** string (e.g. `my-api`, `work-monorepo`). This becomes the project **slug** in the database (e.g. `my-api`). |
-| Repo location | The **`path`** you copied from **`pwd`** (or Windows equivalents above). |
-| Embeddings backend | Usually **`embed_provider`: `ollama`** (default). Other providers exist in the schema but are not fully implemented for embeddings in this repo yet. |
+| Idea                 | What to tell the assistant                                                                                                                           |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Human-readable label | A **`name`** string (e.g. `my-api`, `work-monorepo`). This becomes the project **slug** in the database (e.g. `my-api`).                             |
+| Repo location        | **Filesystem:** the **`path`** from **`pwd`** (or Windows equivalents). **Notion:** **`notion_page_id`** (hub UUID) or **`path`** `notion::<uuid>` — see **Notion projects** below. |
+| Embeddings backend   | Usually **`embed_provider`: `ollama`** (default). Other providers exist in the schema but are not fully implemented for embeddings in this repo yet. |
 
 **Example prompts** (edit the path and name to match your machine):
 
@@ -127,7 +127,7 @@ Use register_project: name `codebase-mcp`, path `/Users/you/Downloads/codebase-m
 - That project becomes the **active** project, so later **`ask_codebase`** calls can omit **`project`** unless you work with multiple repos.
 - To **refresh** vectors after large local changes, ask for **`reindex`** with **`full`: true** (see **section 7 — Reindex a project** below).
 
-If the assistant does not call the tool, say explicitly: *“Use the MCP tool `register_project` with the following arguments: …”* or open the **tools** UI in your client and run **`register_project`** with the JSON in the next subsection.
+If the assistant does not call the tool, say explicitly: _“Use the MCP tool `register_project` with the following arguments: …”_ or open the **tools** UI in your client and run **`register_project`** with the JSON in the next subsection.
 
 ---
 
@@ -151,6 +151,65 @@ What happens automatically:
 - The **active project** is set to this project’s id (slug), so later tools can omit `project` when you want to target it
 
 For a shorter overview of the same flow, see the **[README](README.md)** section **Register a project from chat**.
+
+### Notion projects (hub pages)
+
+Register **`register_project`** with **either**:
+
+- **`notion_page_id`**: UUID from the Notion page URL (dashes optional), **or**
+- **`path`**: `notion::<same_uuid>` if your client only sends `path`.
+
+Do **not** combine a filesystem **`path`** with **`notion_page_id`**.
+
+**Setup**
+
+1. Set **`NOTION_API_KEY`** in `.env` (secret from a [Notion integration](https://www.notion.so/my-integrations)).
+2. **Share** the hub page (and any nested content you want indexed) with that integration.
+
+**What gets indexed**
+
+- **Child pages** under the hub.
+- **Linked pages and databases** (`link_to_page` blocks).
+- **Inline databases** and databases nested under **layout blocks** the crawler expands (for example **columns**, **toggles**, **callouts**). Deep **nested list rows** are not recursively walked (to limit API fan-out); put important databases as normal blocks under layouts.
+
+Database **rows** become separate indexed pages: **property text** plus each row’s **Notion page body**. **URLs** (for example Google Docs in a Link column) appear as text/URLs only—the server **does not** download external document bodies.
+
+### Notion indexing logs and timing
+
+Indexing runs in **two phases**:
+
+1. **Discovery** — walks blocks/pages/databases via the Notion API. Logs include **`notion.index.start`** and **`notion.index.walk_phase`** (reminder that the next stretch may have **no per-page lines**). When discovery finishes you’ll see **`notion.index.walk_complete`** (includes **`durationMs`** and counts) and **`notion.index.pages_found`**.
+2. **Embed phase** — **`notion.index.page_begin`** logs once **per page** (always). **`notion.index.page`** (chunk counts) logs only if **`INDEX_PROGRESS_LOG=true`**. **`notion.index.complete`** ends the run.
+
+**Env tuning** (see `.env.example`):
+
+| Variable | Purpose |
+| -------- | ------- |
+| `NOTION_FETCH_DELAY_MS` | Delay between Notion requests during crawl (default **300**). |
+| `NOTION_TIMEOUT_MS` | HTTP timeout per Notion request (default **120000** ms). |
+| `NOTION_DEBUG_BLOCKS` | If `true`, logs **`notion.debug.root_block_types`** for the **root** hub page after crawl. |
+
+If **`register_project`** runs again **while** indexing is already in progress, the server logs **`Index already running; waiting for existing run`** for the second call—let the first run finish instead of stacking registrations.
+
+### Example JSON — Notion
+
+```json
+{
+  "name": "my-notion-library",
+  "notion_page_id": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+  "embed_provider": "ollama"
+}
+```
+
+Equivalent using **`path`**:
+
+```json
+{
+  "name": "my-notion-library",
+  "path": "notion::xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "embed_provider": "ollama"
+}
+```
 
 ## 4) Check project list
 
@@ -315,7 +374,13 @@ If you switched to **Nomic**:
 ollama pull nomic-embed-text
 ```
 
-Confirm Ollama is running if you use **`EMBED_PROVIDER=ollama`**. If indexing is slow, try raising **`EMBED_BATCH_SIZE`** in `.env` in small steps (watch for Ollama memory or timeouts). For long registers with little feedback, set **`INDEX_PROGRESS_LOG=true`** temporarily to see per-file progress in the server terminal.
+Confirm Ollama is running if you use **`EMBED_PROVIDER=ollama`**. If indexing is slow, try raising **`EMBED_BATCH_SIZE`** in `.env` in small steps (watch for Ollama memory or timeouts). For long registers with little feedback, set **`INDEX_PROGRESS_LOG=true`** temporarily to see per-file progress on **filesystem** projects and **`notion.index.page`** lines on **Notion** projects after discovery completes.
+
+### Notion indexing
+
+- **Long silence after `notion.index.start`:** discovery can take many minutes on large hubs; **`notion.index.walk_complete`** reports **`durationMs`**. Increase **`NOTION_TIMEOUT_MS`** if you see request timeouts; adjust **`NOTION_FETCH_DELAY_MS`** if Notion rate-limits you.
+- **`last_indexed_at` stays null:** indexing may still be running, or a second **`register_project`** hit **`Index already running; waiting for existing run`**—wait for **`notion.index.complete`** / **`Index complete`** in the server log.
+- **Missing database or rows:** confirm the database is reachable from the hub via layouts/links (not only buried deep inside nested lists). Re-share pages with the integration and run **`reindex`** with **`full`: true**.
 
 ### Git tools
 

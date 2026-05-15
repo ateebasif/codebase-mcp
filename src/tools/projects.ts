@@ -22,36 +22,75 @@ export function registerProjectTools(server: any, session: ProjectSession) {
     "register_project",
     {
       name: z.string().min(1),
-      path: z.string().min(1),
-      embed_provider: z.enum(["ollama", "openai", "gemini"]).optional().default("ollama")
+      path: z.string().optional(),
+      notion_page_id: z.string().optional(),
+      embed_provider: z.enum(["ollama", "openai", "gemini"]).optional().default("ollama"),
     },
-    async ({ name, path: sourcePath, embed_provider }: { name: string; path: string; embed_provider?: string }) => {
+    async ({
+      name,
+      path: sourcePath,
+      notion_page_id,
+      embed_provider,
+    }: {
+      name: string;
+      path?: string;
+      notion_page_id?: string;
+      embed_provider?: string;
+    }) => {
+      if (!sourcePath && !notion_page_id) {
+        throw new Error("Either path or notion_page_id must be provided");
+      }
+      if (sourcePath && notion_page_id) {
+        throw new Error("Provide either path or notion_page_id, not both");
+      }
+      if (notion_page_id && !config.notionApiKey) {
+        throw new Error("NOTION_API_KEY is not set; add it to .env before registering a Notion project");
+      }
+
+      const resolvedSourcePath = notion_page_id ? `notion::${notion_page_id}` : sourcePath!;
       const slug = slugify(name);
       fs.mkdirSync(config.dataDir, { recursive: true });
       await upsertProject({
         id: slug,
         name,
-        source_path: sourcePath,
+        source_path: resolvedSourcePath,
         embed_provider: embed_provider ?? "ollama",
         embed_model: config.embedModel,
         embed_dims: config.embedDims,
         git_available: false,
-        git_repo_root: null
+        git_repo_root: null,
       });
 
       const project = await getProjectByIdOrName(slug);
       if (!project) throw new Error(`Failed to load project ${slug}`);
-      const git = await checkGitAvailability(project.source_path);
-      await updateProjectGitMeta(project.id, git.gitInstalled && git.isGitRepo && git.hasCommits, git.repoRoot);
+
+      if (!notion_page_id) {
+        const git = await checkGitAvailability(project.source_path);
+        await updateProjectGitMeta(
+          project.id,
+          git.gitInstalled && git.isGitRepo && git.hasCommits,
+          git.repoRoot,
+        );
+      }
+
       const refreshed = await getProjectByIdOrName(slug);
       if (!refreshed) throw new Error(`Failed to refresh project ${slug}`);
       await indexProject(refreshed, true);
       session.setActiveProject(slug);
 
+      const sourceDesc = notion_page_id
+        ? `Notion page ${notion_page_id}`
+        : resolvedSourcePath;
+
       return {
-        content: [{ type: "text", text: `Registered and indexed project "${name}" (${slug}).` }]
+        content: [
+          {
+            type: "text",
+            text: `Registered and indexed project "${name}" (${slug}) from ${sourceDesc}.`,
+          },
+        ],
       };
-    }
+    },
   );
 
   server.tool("list_projects", {}, async () => {

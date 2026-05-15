@@ -39,6 +39,12 @@ export const config = {
   summaryEnabled: process.env.SUMMARY_ENABLED === "true",
   summaryModel: process.env.SUMMARY_MODEL ?? "llama3.2:latest",
 
+  notionApiKey: process.env.NOTION_API_KEY ?? "",
+  notionFetchDelayMs: Number(process.env.NOTION_FETCH_DELAY_MS ?? 300),
+  notionTimeoutMs: Number(process.env.NOTION_TIMEOUT_MS ?? 120_000),
+  /** Log aggregated block types seen on the root Notion page during crawl (server logs only). */
+  notionDebugBlocks: process.env.NOTION_DEBUG_BLOCKS === "true",
+
   ignorePatterns: [
     // Version control
     ".git",

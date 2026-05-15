@@ -6,12 +6,14 @@ import {
 } from "@/db/queries";
 import { config } from "@/config";
 import type { ProjectRecord } from "@/db/registry";
+import { isNotionProject } from "@/indexer/notion/project";
 import { getEmbedder } from "@/embedder/factory";
 import { extractDiffForCommit, extractRecentCommits } from "@/git/extractor";
 import { embedInBatches } from "@/indexer/embedder";
 import { logger } from "@/utils/logger";
 
 export async function indexGitHistory(project: ProjectRecord) {
+  if (isNotionProject(project)) return;
   if (!project.git_repo_root || !project.git_available) return;
 
   const commits = await extractRecentCommits(project.git_repo_root);

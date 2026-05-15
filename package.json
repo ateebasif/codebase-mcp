@@ -16,10 +16,12 @@
     "verify:index-retrieve": "SUMMARY_ENABLED=false bun src/scripts/verify-index-retrieve.ts",
     "verify:summary-staleness": "bun src/scripts/verify-summary-staleness.ts",
     "verify:indexing": "bun run verify:index-retrieve && bun run verify:summary-staleness",
-    "verify:document-retrieval": "SUMMARY_ENABLED=false bun src/scripts/verify-document-retrieval.ts"
+    "verify:document-retrieval": "SUMMARY_ENABLED=false bun src/scripts/verify-document-retrieval.ts",
+    "verify:notion-index": "SUMMARY_ENABLED=false bun src/scripts/verify-notion-index.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",
+    "@notionhq/client": "^5.21.0",
     "chokidar": "^3.6.0",
     "ignore": "^5.3.2",
     "mammoth": "^1.12.0",

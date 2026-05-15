@@ -4,6 +4,7 @@ import { config } from "@/config";
 import { getDb } from "@/db/client";
 import { embeddingColumnSqlType } from "@/db/embedding-pg-type";
 import type { ProjectRecord } from "@/db/types";
+import { normalizeNotionIndexedPath } from "@/indexer/notion/project";
 
 export interface FileChunkInsert {
   chunk_index: number;
@@ -627,6 +628,111 @@ export async function listIndexedDocumentChunks(
       line_end: row.line_end == null ? null : Number(row.line_end),
     };
   });
+}
+
+export type ResolveIndexedNotionPathResult =
+  | { status: "ok"; path: string }
+  | { status: "ambiguous"; paths: string[] }
+  | { status: "missing" };
+
+/** Escape `%` and `_` for safe use inside ILIKE patterns (Postgres). */
+function escapeForILikeFragment(fragment: string): string {
+  return fragment.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
+}
+
+export async function resolveIndexedNotionPath(
+  projectId: string,
+  rawInput: string,
+): Promise<ResolveIndexedNotionPathResult> {
+  const sql = getDb();
+  const input = rawInput.trim();
+
+  const canonical = normalizeNotionIndexedPath(input);
+
+  if (canonical.startsWith("notion::")) {
+    const exact = await sql`
+      SELECT path FROM file_index
+      WHERE project_id = ${projectId} AND path = ${canonical}
+      LIMIT 2
+    `;
+    if (exact.length === 1)
+      return { status: "ok", path: String((exact[0] as { path: string }).path) };
+
+    const hexLike = /^notion::[0-9a-f-]+$/i.test(canonical);
+    if (exact.length === 0 && hexLike) {
+      const loose = await sql`
+        SELECT path FROM file_index
+        WHERE project_id = ${projectId}
+          AND path LIKE ${"notion::%"}
+          AND REPLACE(REPLACE(LOWER(path), 'notion::', ''), '-', '') =
+              REPLACE(REPLACE(${canonical}, 'notion::', ''), '-', '')
+        LIMIT 2
+      `;
+      if (loose.length === 1)
+        return { status: "ok", path: String((loose[0] as { path: string }).path) };
+      if (loose.length > 1)
+        return {
+          status: "ambiguous",
+          paths: loose.map((x) => String((x as { path: string }).path)),
+        };
+    }
+
+    if (exact.length > 1) {
+      return {
+        status: "ambiguous",
+        paths: exact.map((x) => String((x as { path: string }).path)),
+      };
+    }
+  }
+
+  const needle = escapeForILikeFragment(input);
+  const likePattern = `%${needle}%`;
+  const looseRows = await sql`
+    SELECT path FROM file_index
+    WHERE project_id = ${projectId}
+      AND path LIKE ${"notion::%"}
+      AND summary ILIKE ${likePattern} ESCAPE '\\'
+    ORDER BY path
+    LIMIT 5
+  `;
+  const paths = looseRows.map((r) => String((r as { path: string }).path));
+  if (paths.length === 1) return { status: "ok", path: paths[0]! };
+  if (paths.length > 1) return { status: "ambiguous", paths };
+
+  return { status: "missing" };
+}
+
+export async function searchIndexedProjectRegex(
+  projectId: string,
+  regex: RegExp,
+  opts: { maxResults: number; pathSubstring?: string },
+): Promise<Array<{ path: string; matches: string[] }>> {
+  const sql = getDb();
+  const rows = await sql`
+    SELECT f.path,
+           string_agg(fc.content, ${"\n\n"} ORDER BY fc.chunk_index) AS body
+    FROM file_index f
+    INNER JOIN file_chunks fc ON fc.file_id = f.id AND fc.project_id = f.project_id
+    WHERE f.project_id = ${projectId}
+    GROUP BY f.path
+    ORDER BY f.path
+  `;
+
+  const out: Array<{ path: string; matches: string[] }> = [];
+  const globNeedle = opts.pathSubstring?.replaceAll("*", "") ?? "";
+
+  for (const row of rows) {
+    const r = row as { path: string; body: string };
+    if (globNeedle && !r.path.includes(globNeedle)) continue;
+
+    const lines = r.body.split("\n").filter((line) => regex.test(line)).slice(0, 3);
+    if (lines.length === 0) continue;
+
+    out.push({ path: r.path, matches: lines });
+    if (out.length >= opts.maxResults) break;
+  }
+
+  return out;
 }
 
 /** Files whose `exports` array overlaps any of the given keywords (Postgres `&&`). */

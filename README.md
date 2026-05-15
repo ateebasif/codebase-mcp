@@ -1,6 +1,6 @@
 # codebase-mcp
 
-**Local RAG for your own repositories** — a small [Model Context Protocol](https://modelcontextprotocol.io) server that indexes **source code** and **office documents** (PDF, DOCX, PPTX) into **PostgreSQL + pgvector**, then answers natural-language questions with **semantic search**, file reads, grep-style search, and optional **git history** tools.
+**Local RAG for your own repositories** — a small [Model Context Protocol](https://modelcontextprotocol.io) server that indexes **source code**, **office documents** (PDF, DOCX, PPTX), and optionally **Notion hub pages** (child pages, linked pages/databases, and databases in layouts) into **PostgreSQL + pgvector**, then answers natural-language questions with **semantic search**, file reads, grep-style search, and optional **git history** tools.
 
 Think of it as _your_ codebase-aware assistant backend: you run it on your machine, point it at project folders, and connect **Cursor**, **Claude Desktop**, or any MCP client over **HTTP + SSE**.
 
@@ -87,10 +87,13 @@ The tool expects:
 | Field | What to pass |
 | ----- | ------------ |
 | **`name`** | Any label you like (e.g. `my-api`). It becomes a slug id like `my-api` in `list_projects`. |
-| **`path`** | **Absolute path** to the repo root on **your** machine (the folder that contains `package.json`, `.git`, etc.). |
+| **`path`** | **Filesystem:** absolute path to the repo root. **Notion:** alternatively use `notion::<page_uuid>` (see below). |
+| **`notion_page_id`** | **Notion only:** root hub page UUID from the Notion URL (dashes optional). Prefer this field when your client supports it. Requires **`NOTION_API_KEY`** in `.env`. |
 | **`embed_provider`** | Optional. Omit or use `ollama` unless you know what you are doing. |
 
-**Paths must be absolute** — not `~/project` or `./src` from the tool’s perspective unless your client expands them. Examples:
+Provide **either** a filesystem repo **`path`** **or** Notion identifiers (**`notion_page_id`** and/or **`path`: `notion::…`**), not both.
+
+**Paths must be absolute** for **filesystem** repos — not `~/project` or `./src` from the tool’s perspective unless your client expands them. Examples:
 
 - **macOS / Linux:** `/Users/you/projects/my-api` or `/home/you/projects/my-api`
 - **Windows:** `C:\Users\you\projects\my-api`
@@ -98,6 +101,17 @@ The tool expects:
 **Easy way to get the path:** open a terminal, `cd` into the project folder (the repo root), then run **`pwd`** and copy the output — use that string as `path` in chat or when calling `register_project`. On **Windows PowerShell**, `cd` into the folder and run **`(Get-Location).Path`** (or **`cd`** then **`echo %CD%`** in Command Prompt).
 
 If the path contains **spaces**, keep the full path as one string (quotes in chat are fine; the tool receives the path as a single value).
+
+### Notion hub page (instead of a filesystem repo)
+
+Index a **Notion page as the workspace root**: the server discovers **child pages**, **linked pages/databases**, and **databases embedded in layouts** (for example multi-column sections), then chunks and embeds each page. Set **`NOTION_API_KEY`** and share the hub page (and anything you want crawled) with your Notion integration.
+
+| Field | What to pass |
+| ----- | ------------ |
+| **`notion_page_id`** | Root page UUID from the URL (preferred when the tool schema exposes it). |
+| **`path`** | Same UUID as `notion::<uuid>` if the client only sends `path`. |
+
+**Linked external documents** (for example Google Docs behind a URL property) are **not** fetched—only Notion property text and blocks on the page are embedded. Logs, delays, and timeouts: **[USER_GUIDE.md — Notion projects](USER_GUIDE.md#notion-projects-hub-pages)** and **[Notion indexing logs](USER_GUIDE.md#notion-indexing-logs-and-timing)**.
 
 ### Example chat prompts you can paste
 
@@ -133,7 +147,11 @@ Copy **[.env.example](.env.example)** to `.env`. Important variables:
 | `MAX_FILE_SIZE_KB` / `MAX_DOC_FILE_SIZE_KB` | Caps during the file walk: normal sources vs **PDF / DOCX / PPTX** (larger default for docs). |
 | `SUMMARY_ENABLED`            | `true` = Ollama generates short file + project summaries at index time (slower, richer context).        |
 | `SUMMARY_MODEL`              | Chat model for summaries — must match a name from `ollama list` (e.g. `llama3.2:latest`).               |
-| `INDEX_PROGRESS_LOG`         | `true` = per-file / git progress lines in server logs during long indexes (debugging).                 |
+| `INDEX_PROGRESS_LOG`         | `true` = verbose filesystem indexing (per-file / git lines). For **Notion**, also logs **`notion.index.page`** after discovery (chunk counts per page). |
+| `NOTION_API_KEY`             | Required for Notion projects. Create an integration at [notion.so/my-integrations](https://www.notion.so/my-integrations) and invite it to the hub page. |
+| `NOTION_FETCH_DELAY_MS`      | Pause between Notion API calls during crawl/index (default **300**). Lower only if you accept rate-limit risk. |
+| `NOTION_TIMEOUT_MS`          | HTTP timeout per Notion request (default **120000** ms). Raise if large pages fail while indexing. |
+| `NOTION_DEBUG_BLOCKS`        | `true` = log **`notion.debug.root_block_types`** (block type counts on the **root** hub page after crawl). |
 
 Full comments live in `.env.example`.
 
@@ -151,6 +169,7 @@ Full comments live in `.env.example`.
 | `bun run typecheck` / `lint`            | TypeScript + ESLint.                                                    |
 | `bun run verify:indexing`               | Optional smoke test (index + retrieval + summary staleness).          |
 | `bun run verify:document-retrieval`     | Smoke test for indexed **PDF/DOCX/PPTX** paths and `read_file` behavior. |
+| `bun run verify:notion-index`           | Optional smoke for Notion-backed indexing (requires Notion + DB in `.env`). |
 
 ---
 
@@ -162,7 +181,7 @@ Full comments live in `.env.example`.
 | RAG / search | `ask_codebase`, `reindex`, `search_files`, `get_project_tree`, `read_file`  |
 | Git          | `git_log`, `git_file_history`, `git_show_diff`                              |
 
-`read_file` reads **live disk** text for normal source files; for indexed **PDF / DOCX / PPTX** it returns **stored chunks** from the database (see [USER_GUIDE.md](USER_GUIDE.md)).
+`read_file` reads **live disk** for normal source files; for indexed **PDF / DOCX / PPTX** and **Notion** pages it returns **stored chunks** from the database (see [USER_GUIDE.md](USER_GUIDE.md)).
 
 After `register_project`, that project becomes the **active** project unless you switch with `set_active_project`. Many tools accept an optional `project` argument.
 
@@ -170,7 +189,8 @@ After `register_project`, that project becomes the **active** project unless you
 
 ## How indexing works (short)
 
-- Files are walked (with ignore rules in [`src/config.ts`](src/config.ts)), **chunked** (TypeScript-aware where possible), and **embedded** into pgvector.
+- **Filesystem projects:** files are walked (ignore rules in [`src/config.ts`](src/config.ts)), **chunked** (TypeScript-aware where possible), and **embedded** into pgvector.
+- **Notion projects:** a **discovery** phase walks the Notion graph (pages / databases / layouts), then each page is parsed and embedded—see [USER_GUIDE.md — Notion indexing logs](USER_GUIDE.md#notion-indexing-logs-and-timing).
 - **Office documents** (`.pdf`, `.docx`, `.pptx`) are text-extracted, chunked, and stored like other indexed content; `read_file` on those paths returns **stored chunks** from the DB (see [`USER_GUIDE.md`](USER_GUIDE.md) — About `read_file`).
 - Chunks store a **context header** (project, file, symbol, line range) in the text that gets embedded, which improves retrieval quality.
 - **`ask_codebase`** retrieval favors **implementation** hits for “how is X implemented?” style questions and can bias toward a **named file** when your query mentions a path or filename (e.g. questions about `USER_GUIDE.md`).
@@ -183,5 +203,5 @@ More detail: **[indexing-shipped-prd.md](indexing-shipped-prd.md)** (as-built be
 
 ## Docs
 
-- **[USER_GUIDE.md](USER_GUIDE.md)** — step-by-step: Cursor / Claude Desktop MCP config, tool examples, troubleshooting.
+- **[USER_GUIDE.md](USER_GUIDE.md)** — step-by-step: Cursor / Claude Desktop MCP config, tool examples, **Notion hub registration**, troubleshooting.
 - **[indexing-shipped-prd.md](indexing-shipped-prd.md)** — indexing pipeline, summarizer behavior, verification notes.

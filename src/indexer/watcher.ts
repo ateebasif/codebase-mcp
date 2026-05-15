@@ -2,6 +2,7 @@ import chokidar from "chokidar";
 
 import { config } from "@/config";
 import type { ProjectRecord } from "@/db/registry";
+import { isNotionProject } from "@/indexer/notion/project";
 import { indexProject } from "@/indexer/index";
 import { logger } from "@/utils/logger";
 
@@ -10,6 +11,7 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
 export function startWatcher(project: ProjectRecord) {
   if (!config.watchEnabled) return;
+  if (isNotionProject(project)) return;
   if (watchers.has(project.id)) return;
 
   const watcher = chokidar.watch(project.source_path, { ignoreInitial: true, ignored: ["**/.git/**", "**/node_modules/**"] });

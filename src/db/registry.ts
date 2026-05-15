@@ -13,6 +13,8 @@ export {
   listProjects,
   removeProject,
   resolveIndexedDocumentPath,
+  resolveIndexedNotionPath,
+  searchIndexedProjectRegex,
   searchChunks,
   searchGitEmbeddings,
   updateProjectGitMeta,

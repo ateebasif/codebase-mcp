@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 
-import { getProjectByIdOrName, listFilePathsForProject } from "@/db/registry";
+import { getProjectByIdOrName, listFilePathsForProject, searchIndexedProjectRegex } from "@/db/registry";
+import { isNotionProject } from "@/indexer/notion/project";
 import type { ProjectSession } from "@/state/session";
 
 export function registerSearchTool(server: any, session: ProjectSession) {
@@ -28,6 +29,16 @@ export function registerSearchTool(server: any, session: ProjectSession) {
       const target = session.resolveProject(project);
       const record = await getProjectByIdOrName(target);
       if (!record) throw new Error(`Project not found: ${target}`);
+
+      if (isNotionProject(record)) {
+        const regex = new RegExp(pattern, "i");
+        const out = await searchIndexedProjectRegex(record.id, regex, {
+          maxResults: max_results ?? 20,
+          pathSubstring: file_glob,
+        });
+        return { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] };
+      }
+
       const paths = await listFilePathsForProject(record.id);
       const regex = new RegExp(pattern, "i");
       const out: Array<{ path: string; matches: string[] }> = [];
